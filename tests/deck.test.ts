@@ -2115,4 +2115,18 @@ test("git-guard optional adapter classifies ship plans and renderScreen gates [L
 
   const withGg = stripAnsi(renderScreen({ ...commonRenderState, gitGuardAvailable: true }));
   assert.ok(withGg.includes("[L] 交付收尾"));
+
+  // Working/review worktree items also show worktree marker and branch in left card list
+  const workingWt = {
+    ...mergedClean,
+    rawStatus: "working" as const,
+    effectiveStatus: "working" as const,
+    group: "working" as const,
+    gitInfo: { ...mergedClean.gitInfo, dirtyFiles: 1, baseAhead: 2, mergedToBase: false },
+  };
+  const workingRendered = stripAnsi(
+    renderScreen({ ...commonRenderState, items: [workingWt], selectedItemKey: workingWt.itemKey }),
+  );
+  assert.ok(workingRendered.includes("⑂wt/demo"));
+  assert.ok(workingRendered.includes("herdr-deck ⑂"));
 });

@@ -601,10 +601,14 @@ function renderAgentCardRows(
       ? theme.fgOnSelectedMuted
       : theme.fgSecondary;
   const currentDot = item.focusedInHerdr ? `${rowBg}${dotColor} •${RESET}` : "";
+  const wtColor = isSelectedUrgent
+    ? theme.fgUrgentTitleOverride || theme.fgOnUrgent
+    : theme.gitBranch;
+  const wtMarker = item.gitInfo?.isWorktree ? `${rowBg}${wtColor} ⑂${RESET}` : "";
 
   const leftHeadline =
     `${cursorBar}${rowBg}${iconColor}${BOLD}${icon}${RESET}` +
-    `${rowBg} ${titleStyle}${item.primaryTitle}${RESET}${currentDot}`;
+    `${rowBg} ${titleStyle}${item.primaryTitle}${RESET}${wtMarker}${currentDot}`;
 
   let line1: string;
   if (rightRendered) {
@@ -658,6 +662,22 @@ function renderAgentCardRows(
         : theme.accentRemote;
     const machinePrefix = `${rowBg}${machineColor}@${item.machineLabel}${RESET}`;
     metaRendered = `${machinePrefix}${rowBg}${metaColor}·${item.agentDisplayName}${RESET}`;
+  } else if (item.gitInfo?.isWorktree && item.branch) {
+    const branchColor = isSelectedUrgent
+      ? theme.fgUrgentTitleOverride || theme.fgOnUrgent
+      : theme.gitBranch;
+    const shortBranch = fitAnsiColumns(item.branch, 16, {
+      ellipsis: "…",
+      ellipsisColor: branchColor,
+    });
+    const compactStatus = renderGitBadge(item.gitInfo, item.branch, theme, {
+      rowBg,
+      includeBranch: false,
+    });
+    const statusSuffix = compactStatus ? `${rowBg} ${compactStatus}` : "";
+    metaRendered =
+      `${rowBg}${metaColor}${item.agentDisplayName}·${RESET}` +
+      `${rowBg}${branchColor}⑂${shortBranch}${RESET}${statusSuffix}`;
   } else {
     const metaTag = showWorkspaceInMeta
       ? `${item.workspaceLabel}·${item.agentDisplayName}`
