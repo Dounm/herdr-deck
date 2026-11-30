@@ -101,6 +101,22 @@ export interface SessionSnapshot {
   agents: AgentInfo[];
 }
 
+export interface PaneForegroundProcess {
+  pid: number;
+  name?: string | null;
+  argv0?: string | null;
+  argv?: string[];
+  cmdline?: string | null;
+  cwd?: string | null;
+}
+
+export interface PaneProcessInfo {
+  pane_id: string;
+  shell_pid?: number | null;
+  foreground_process_group_id?: number | null;
+  foreground_processes?: PaneForegroundProcess[];
+}
+
 export interface PaneReadResult {
   pane_id: string;
   workspace_id: string;

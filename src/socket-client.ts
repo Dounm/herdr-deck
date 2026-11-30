@@ -1,7 +1,7 @@
 import { createConnection, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { AgentInfo, PaneReadResult, SessionSnapshot } from "./types.ts";
+import type { AgentInfo, PaneProcessInfo, PaneReadResult, SessionSnapshot } from "./types.ts";
 
 export function resolveSocketPath(): string {
   if (process.env.HERDR_SOCKET_PATH) {
@@ -197,6 +197,16 @@ export class HerdrSocketClient {
 
   async closePane(paneId: string): Promise<void> {
     await this.request("pane.close", { pane_id: paneId });
+  }
+
+  async getPaneProcessInfo(paneId: string): Promise<PaneProcessInfo | null> {
+    const res = await this.request<{ process_info?: PaneProcessInfo } & Partial<PaneProcessInfo>>(
+      "pane.process_info",
+      { pane_id: paneId },
+      2000,
+    );
+    const info = res.process_info ?? (res.pane_id ? (res as PaneProcessInfo) : null);
+    return info ?? null;
   }
 
   async focusWorkspace(workspaceId: string): Promise<void> {

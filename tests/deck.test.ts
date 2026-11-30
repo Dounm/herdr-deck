@@ -43,6 +43,7 @@ import {
   collectSnapshotGitCwds,
   DEFAULT_SLEEP_AFTER_HOURS,
   resolvePrimaryTitle,
+  resolveProcessInfoCwd,
   resolveSleepAfterMs,
   stripAnsi,
   summarizeScreenLines,
@@ -2141,6 +2142,36 @@ test("git-guard optional adapter classifies ship plans and renderScreen gates [L
   const workingRendered = stripAnsi(
     renderScreen({ ...commonRenderState, items: [workingWt], selectedItemKey: workingWt.itemKey }),
   );
-  assert.ok(workingRendered.includes("⑂wt/demo"));
+  assert.ok(workingRendered.includes("⑂ wt/demo"));
   assert.ok(workingRendered.includes("herdr-deck ⑂"));
+
+  // resolveProcessInfoCwd unwraps gg run / zsh wrappers to find the agent's real worktree cwd
+  const resolved = resolveProcessInfoCwd(
+    {
+      pane_id: "w9:p9",
+      foreground_processes: [
+        {
+          pid: 15959,
+          name: "agy",
+          argv0: "agy",
+          cwd: "/Users/me/workspace/.worktrees/herdr-deck/wt--1130-172155-dd4f",
+        },
+        {
+          pid: 15934,
+          name: "python3.12",
+          argv0: "python3",
+          cmdline: "python3 /Users/me/.local/bin/git-guard run -- agy",
+          cwd: "/Users/me/workspace/personal/herdr-plugin/herdr-deck",
+        },
+        {
+          pid: 15933,
+          name: "zsh",
+          argv0: "-zsh",
+          cwd: "/Users/me/workspace/personal/herdr-plugin/herdr-deck",
+        },
+      ],
+    },
+    "agy",
+  );
+  assert.equal(resolved, "/Users/me/workspace/.worktrees/herdr-deck/wt--1130-172155-dd4f");
 });

@@ -33,6 +33,7 @@ import {
 import {
   buildMultiMachineDeckItems,
   collectSnapshotGitCwds,
+  resolveProcessInfoCwd,
   type MachineSnapshotSource,
 } from "./model.ts";
 import { HerdrCliError, HerdrMachineCliClient } from "./remote-client.ts";
@@ -137,6 +138,8 @@ export async function runTuiApp(): Promise<void> {
   } | null = null;
   const gitCache = new Map<string, GitCacheEntry>();
   const gitInfoByCwd = new Map<string, GitRepoInfo | null>();
+  const resolvedCwdByPaneId = new Map<string, string>();
+  const processInfoFetchedAt = new Map<string, number>();
   let gitRefreshInFlight = false;
   let ggBinary: string | null = null;
   const shippingItemKeys = new Set<string>();
@@ -300,6 +303,7 @@ export async function runTuiApp(): Promise<void> {
         snapshot,
         excludePaneId: selfPaneId,
         gitInfoByCwd,
+        cwdByPaneId: resolvedCwdByPaneId,
       });
     }
     for (const machine of remoteMachines) {
@@ -331,6 +335,15 @@ export async function runTuiApp(): Promise<void> {
     for (const key of shippingItemKeys) {
       if (!activeKeys.has(key)) shippingItemKeys.delete(key);
     }
+    const localPaneIds = new Set(
+      (snapshot?.agents ?? []).map((a) => a.pane_id),
+    );
+    for (const paneId of resolvedCwdByPaneId.keys()) {
+      if (!localPaneIds.has(paneId)) {
+        resolvedCwdByPaneId.delete(paneId);
+        processInfoFetchedAt.delete(paneId);
+      }
+    }
   };
 
   const scheduleFollowUp = (delayMs: number, fn: () => void): NodeJS.Timeout => {
@@ -350,36 +363,72 @@ export async function runTuiApp(): Promise<void> {
 
   const triggerGitRefresh = (force = false) => {
     if (!snapshot || gitRefreshInFlight || exiting) return;
-    const cwds = collectSnapshotGitCwds(snapshot, selfPaneId);
-    if (cwds.length === 0) return;
+    const snap = snapshot;
+    const localAgents = snap.agents.filter((a) => !selfPaneId || a.pane_id !== selfPaneId);
+    if (localAgents.length === 0) return;
 
     gitRefreshInFlight = true;
-    void refreshGitInfoForCwds(cwds, gitCache, { force })
-      .then(({ changed }) => {
-        if (exiting) return;
-        for (const [cwd, entry] of gitCache) {
-          gitInfoByCwd.set(cwd, entry.info);
-        }
-        if (changed && snapshot) {
-          rebuildItemsFromSnapshot();
-          scheduleRender();
-        }
-        if (ggBinary && autoCloseAfterShipKeys.size > 0) {
-          for (const item of items) {
-            if (
-              autoCloseAfterShipKeys.has(item.itemKey) &&
-              !shippingItemKeys.has(item.itemKey) &&
-              isReadyToAutoCloseAfterShip(item)
-            ) {
-              autoCloseAfterShipKeys.delete(item.itemKey);
-              void closePaneAndRemoveWorktree(item);
+    void (async () => {
+      const nowMs = Date.now();
+      let cwdChanged = false;
+      const toProbeProcess = localAgents.filter((a) => {
+        if (force) return true;
+        const last = processInfoFetchedAt.get(a.pane_id) ?? 0;
+        return nowMs - last >= 5000;
+      });
+      if (toProbeProcess.length > 0) {
+        await Promise.all(
+          toProbeProcess.map(async (agent) => {
+            try {
+              const pInfo = await client.getPaneProcessInfo(agent.pane_id);
+              processInfoFetchedAt.set(agent.pane_id, nowMs);
+              const nextCwd = resolveProcessInfoCwd(pInfo, agent.agent);
+              const prevCwd = resolvedCwdByPaneId.get(agent.pane_id) ?? null;
+              if (nextCwd) {
+                resolvedCwdByPaneId.set(agent.pane_id, nextCwd);
+              } else {
+                resolvedCwdByPaneId.delete(agent.pane_id);
+              }
+              if (prevCwd !== nextCwd) {
+                cwdChanged = true;
+              }
+            } catch {
+              // Keep last known cwd override if process_info RPC is unavailable
             }
+          }),
+        );
+      }
+
+      if (exiting) return;
+      const cwds = collectSnapshotGitCwds(snap, selfPaneId, resolvedCwdByPaneId);
+      const { changed } =
+        cwds.length > 0
+          ? await refreshGitInfoForCwds(cwds, gitCache, { force })
+          : { changed: false };
+      if (exiting) return;
+
+      for (const [cwd, entry] of gitCache) {
+        gitInfoByCwd.set(cwd, entry.info);
+      }
+      if ((changed || cwdChanged) && snapshot) {
+        rebuildItemsFromSnapshot();
+        scheduleRender();
+      }
+      if (ggBinary && autoCloseAfterShipKeys.size > 0) {
+        for (const item of items) {
+          if (
+            autoCloseAfterShipKeys.has(item.itemKey) &&
+            !shippingItemKeys.has(item.itemKey) &&
+            isReadyToAutoCloseAfterShip(item)
+          ) {
+            autoCloseAfterShipKeys.delete(item.itemKey);
+            void closePaneAndRemoveWorktree(item);
           }
         }
-      })
-      .finally(() => {
-        gitRefreshInFlight = false;
-      });
+      }
+    })().finally(() => {
+      gitRefreshInFlight = false;
+    });
   };
 
   const fetchPreviewForItem = async (target: DeckAgentItem, seq: number) => {

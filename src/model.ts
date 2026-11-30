@@ -6,6 +6,7 @@ import type {
   DeckAgentItem,
   GitRepoInfo,
   PaneInfo,
+  PaneProcessInfo,
   PersistedDeckState,
   SessionSnapshot,
   SleepReason,
@@ -369,12 +370,73 @@ function cleanSingleLine(input: string): string {
   return stripAnsi(input).replace(/\s+/g, " ").trim();
 }
 
+const WRAPPER_PROCESS_NAMES = new Set([
+  "zsh",
+  "-zsh",
+  "bash",
+  "-bash",
+  "fish",
+  "-fish",
+  "sh",
+  "-sh",
+]);
+
+function isWrapperProcess(proc: { name?: string | null; argv0?: string | null; cmdline?: string | null }): boolean {
+  const argv0 = (proc.argv0 ?? "").trim().toLowerCase();
+  const name = (proc.name ?? "").trim().toLowerCase();
+  if (WRAPPER_PROCESS_NAMES.has(argv0) || WRAPPER_PROCESS_NAMES.has(name)) {
+    return true;
+  }
+  const cmd = (proc.cmdline ?? "").toLowerCase();
+  if (cmd.includes("git-guard") && /\brun\b/.test(cmd)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Extract the real working directory of an agent running inside a wrapper (e.g. `gg run -- agy`)
+ * from Herdr's `pane.process_info` foreground process list.
+ */
+export function resolveProcessInfoCwd(
+  processInfo: PaneProcessInfo | null | undefined,
+  agentKind?: string | null,
+): string | null {
+  const procs = processInfo?.foreground_processes;
+  if (!procs || procs.length === 0) return null;
+
+  const targetKind = (agentKind ?? "").trim().toLowerCase();
+  if (targetKind) {
+    for (const p of procs) {
+      const cwd = p.cwd?.trim();
+      if (!cwd) continue;
+      const name = (p.name ?? "").trim().toLowerCase();
+      const argv0 = (p.argv0 ?? "").trim().toLowerCase();
+      if (name === targetKind || argv0 === targetKind || argv0.endsWith(`/${targetKind}`)) {
+        return cwd;
+      }
+    }
+  }
+
+  for (const p of procs) {
+    const cwd = p.cwd?.trim();
+    if (!cwd) continue;
+    if (!isWrapperProcess(p)) {
+      return cwd;
+    }
+  }
+
+  return null;
+}
+
 export function resolveAgentCwd(
   agent: Pick<AgentInfo, "foreground_cwd" | "cwd">,
   pane: Pick<PaneInfo, "foreground_cwd" | "cwd"> | undefined,
   workspace: Pick<WorkspaceInfo, "worktree"> | undefined,
+  overrideCwd?: string | null,
 ): string | null {
   return (
+    overrideCwd ??
     agent.foreground_cwd ??
     agent.cwd ??
     pane?.foreground_cwd ??
@@ -387,6 +449,7 @@ export function resolveAgentCwd(
 export function collectSnapshotGitCwds(
   snapshot: SessionSnapshot,
   excludePaneId?: string | null,
+  cwdByPaneId?: ReadonlyMap<string, string>,
 ): string[] {
   const workspacesById = new Map<string, WorkspaceInfo>(
     snapshot.workspaces.map((w) => [w.workspace_id, w]),
@@ -402,6 +465,7 @@ export function collectSnapshotGitCwds(
       agent,
       panesById.get(agent.pane_id),
       workspacesById.get(agent.workspace_id),
+      cwdByPaneId?.get(agent.pane_id) ?? null,
     );
     if (cwd) {
       cwds.add(cwd);
@@ -416,6 +480,7 @@ export interface MachineSnapshotSource {
   snapshot: SessionSnapshot;
   excludePaneId?: string | null;
   gitInfoByCwd?: ReadonlyMap<string, GitRepoInfo | null>;
+  cwdByPaneId?: ReadonlyMap<string, string>;
 }
 
 export function sortDeckAgentItems(items: DeckAgentItem[]): DeckAgentItem[] {
@@ -462,7 +527,7 @@ export function buildMultiMachineDeckItems(
   const items: DeckAgentItem[] = [];
 
   for (const src of sources) {
-    const { snapshot, machineId = null, machineLabel = null, excludePaneId, gitInfoByCwd } = src;
+    const { snapshot, machineId = null, machineLabel = null, excludePaneId, gitInfoByCwd, cwdByPaneId } = src;
     const workspacesById = new Map<string, WorkspaceInfo>(
       snapshot.workspaces.map((w) => [w.workspace_id, w]),
     );
@@ -518,7 +583,7 @@ export function buildMultiMachineDeckItems(
         pane?.display_agent ??
         agentKind;
 
-      const cwd = resolveAgentCwd(agent, pane, ws);
+      const cwd = resolveAgentCwd(agent, pane, ws, cwdByPaneId?.get(agent.pane_id) ?? null);
       const fallbackBranch = ws?.worktree?.branch ?? ws?.tokens?.branch ?? null;
       const hasProbed = Boolean(!machineId && cwd && gitInfoByCwd?.has(cwd));
       const probedGit = hasProbed && cwd ? (gitInfoByCwd!.get(cwd) ?? null) : null;

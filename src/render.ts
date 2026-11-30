@@ -383,11 +383,16 @@ function renderAgentListInner(
       text: fitAnsiColumns(headerLine, width, { pad: true, ellipsisColor: theme.fgMuted }),
     });
 
-    for (const item of groupItems) {
+    for (let idx = 0; idx < groupItems.length; idx++) {
+      const item = groupItems[idx]!;
+      if (idx > 0) {
+        rows.push({ text: " ".repeat(width) });
+      }
       const isSelected = item.itemKey === selectedItemKey;
-      const [line1, line2] = renderAgentCardRows(state, item, isSelected, width, theme);
-      rows.push({ text: line1, itemKey: item.itemKey });
-      rows.push({ text: line2, itemKey: item.itemKey });
+      const cardRows = renderAgentCardRows(state, item, isSelected, width, theme);
+      for (const line of cardRows) {
+        rows.push({ text: line, itemKey: item.itemKey });
+      }
     }
   }
 
@@ -403,15 +408,15 @@ function renderAgentListInner(
     });
   }
 
-  let selFirstRow = 0;
+  let selFirstRow = -1;
   let selLastRow = 0;
   for (let i = 0; i < rows.length; i++) {
     if (rows[i]!.itemKey === selectedItemKey) {
-      selFirstRow = i;
-      selLastRow = i + 1;
-      break;
+      if (selFirstRow === -1) selFirstRow = i;
+      selLastRow = i;
     }
   }
+  if (selFirstRow === -1) selFirstRow = 0;
 
   let scrollTop = 0;
   if (selLastRow >= height) {
@@ -516,7 +521,7 @@ function renderAgentCardRows(
   isSelected: boolean,
   width: number,
   theme: DeckTheme,
-): [string, string] {
+): string[] {
   const isUrgent = item.group === "needs_you";
   const isSelectedUrgent = isSelected && isUrgent;
   const isSelectedNormal = isSelected && !isUrgent;
@@ -578,16 +583,10 @@ function renderAgentCardRows(
   } else {
     icon = "○";
     iconColor = isSelected ? theme.fgOnSelectedMuted : theme.statusIdle;
-    const maxGitCols = Math.max(8, Math.floor(width * 0.48));
-    const gitBadge = renderGitBadge(item.gitInfo, item.branch, theme, {
-      rowBg,
-      maxCols: maxGitCols,
-      includeBranch: true,
-    });
-    if (gitBadge) {
-      rightRendered = `${gitBadge}${rowBg} ${RESET}`;
-      rightCols = visibleWidth(gitBadge) + 1;
-    }
+    const ageStr = formatRelativeAge(elapsed);
+    const ageColor = isSelected ? theme.fgOnSelectedMuted : theme.fgMuted;
+    rightRendered = `${rowBg}${ageColor}${ageStr} ${RESET}`;
+    rightCols = visibleWidth(ageStr) + 1;
   }
 
   // Distinct deterministic color per primaryTitle; override on selected urgent rows when terminal uses ANSI red bg
@@ -662,22 +661,6 @@ function renderAgentCardRows(
         : theme.accentRemote;
     const machinePrefix = `${rowBg}${machineColor}@${item.machineLabel}${RESET}`;
     metaRendered = `${machinePrefix}${rowBg}${metaColor}·${item.agentDisplayName}${RESET}`;
-  } else if (item.gitInfo?.isWorktree && item.branch) {
-    const branchColor = isSelectedUrgent
-      ? theme.fgUrgentTitleOverride || theme.fgOnUrgent
-      : theme.gitBranch;
-    const shortBranch = fitAnsiColumns(item.branch, 16, {
-      ellipsis: "…",
-      ellipsisColor: branchColor,
-    });
-    const compactStatus = renderGitBadge(item.gitInfo, item.branch, theme, {
-      rowBg,
-      includeBranch: false,
-    });
-    const statusSuffix = compactStatus ? `${rowBg} ${compactStatus}` : "";
-    metaRendered =
-      `${rowBg}${metaColor}${item.agentDisplayName}·${RESET}` +
-      `${rowBg}${branchColor}⑂${shortBranch}${RESET}${statusSuffix}`;
   } else {
     const metaTag = showWorkspaceInMeta
       ? `${item.workspaceLabel}·${item.agentDisplayName}`
@@ -685,18 +668,34 @@ function renderAgentCardRows(
     metaRendered = `${rowBg}${metaColor}${metaTag}${RESET}`;
   }
 
+  // Dedicated Git / Worktree line when git/branch info is present so summary is never cramped
+  const gitBadgeForRow = renderGitBadge(item.gitInfo, item.branch, theme, {
+    rowBg,
+    maxCols: Math.max(12, width - 4),
+    includeBranch: true,
+  });
+
   const line2Raw =
     `${subPrefix}${metaRendered}` +
     `${rowBg}${dividerColor} │ ${RESET}` +
     `${rowBg}${summaryColor}${item.summary}${RESET}`;
 
-  const line2 = fitAnsiColumns(line2Raw, width, {
+  const summaryLine = fitAnsiColumns(line2Raw, width, {
     pad: true,
     padBg: rowBg || undefined,
     ellipsisColor: rowEllipsisColor,
   });
 
-  return [line1, line2];
+  if (gitBadgeForRow) {
+    const gitLine = fitAnsiColumns(`${subPrefix}${gitBadgeForRow}`, width, {
+      pad: true,
+      padBg: rowBg || undefined,
+      ellipsisColor: rowEllipsisColor,
+    });
+    return [line1, gitLine, summaryLine];
+  }
+
+  return [line1, summaryLine];
 }
 
 function renderRightColumn(
