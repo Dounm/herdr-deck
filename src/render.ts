@@ -600,14 +600,10 @@ function renderAgentCardRows(
       ? theme.fgOnSelectedMuted
       : theme.fgSecondary;
   const currentDot = item.focusedInHerdr ? `${rowBg}${dotColor} •${RESET}` : "";
-  const wtColor = isSelectedUrgent
-    ? theme.fgUrgentTitleOverride || theme.fgOnUrgent
-    : theme.gitBranch;
-  const wtMarker = item.gitInfo?.isWorktree ? `${rowBg}${wtColor} ⑂${RESET}` : "";
 
   const leftHeadline =
     `${cursorBar}${rowBg}${iconColor}${BOLD}${icon}${RESET}` +
-    `${rowBg} ${titleStyle}${item.primaryTitle}${RESET}${wtMarker}${currentDot}`;
+    `${rowBg} ${titleStyle}${item.primaryTitle}${RESET}${currentDot}`;
 
   let line1: string;
   if (rightRendered) {
@@ -631,12 +627,11 @@ function renderAgentCardRows(
     });
   }
 
-  // Line 2: compact meta (`@machine·agent` or `workspace·agent`) + cleaned summary
+  // Line 2 (optional): Git / Worktree context (`repo·⑂ branch ...` when title is custom, else `⑂ branch ...`)
+  // Line 3: compact agent + cleaned summary (`agent │ summary` or `@machine·agent │ summary`)
   const subPrefix = isSelected
     ? `${rowBg}${cursorColor}${BOLD}▌${RESET}${rowBg}  `
     : "   ";
-  const showWorkspaceInMeta =
-    item.primaryTitle.toLowerCase() !== item.workspaceLabel.toLowerCase();
   const metaColor = isSelectedUrgent
     ? theme.fgOnUrgentMuted
     : isSelectedNormal
@@ -662,16 +657,19 @@ function renderAgentCardRows(
     const machinePrefix = `${rowBg}${machineColor}@${item.machineLabel}${RESET}`;
     metaRendered = `${machinePrefix}${rowBg}${metaColor}·${item.agentDisplayName}${RESET}`;
   } else {
-    const metaTag = showWorkspaceInMeta
-      ? `${item.workspaceLabel}·${item.agentDisplayName}`
-      : item.agentDisplayName;
-    metaRendered = `${rowBg}${metaColor}${metaTag}${RESET}`;
+    metaRendered = `${rowBg}${metaColor}${item.agentDisplayName}${RESET}`;
   }
 
-  // Dedicated Git / Worktree line when git/branch info is present so summary is never cramped
+  const repoName = item.gitInfo?.repoName?.trim() || null;
+  const showRepoPrefix = Boolean(
+    repoName && repoName.toLowerCase() !== item.primaryTitle.toLowerCase(),
+  );
+  const repoPrefixStr = showRepoPrefix ? `${rowBg}${metaColor}${repoName} · ${RESET}` : "";
+  const repoPrefixCols = showRepoPrefix ? visibleWidth(`${repoName} · `) : 0;
+
   const gitBadgeForRow = renderGitBadge(item.gitInfo, item.branch, theme, {
     rowBg,
-    maxCols: Math.max(12, width - 4),
+    maxCols: Math.max(10, width - 4 - repoPrefixCols),
     includeBranch: true,
   });
 
@@ -687,7 +685,7 @@ function renderAgentCardRows(
   });
 
   if (gitBadgeForRow) {
-    const gitLine = fitAnsiColumns(`${subPrefix}${gitBadgeForRow}`, width, {
+    const gitLine = fitAnsiColumns(`${subPrefix}${repoPrefixStr}${gitBadgeForRow}`, width, {
       pad: true,
       padBg: rowBg || undefined,
       ellipsisColor: rowEllipsisColor,

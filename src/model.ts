@@ -341,7 +341,7 @@ export function resolvePrimaryTitle(
     return agentName;
   }
 
-  if (gitInfo?.isWorktree && gitInfo.repoName?.trim()) {
+  if (gitInfo?.repoName?.trim()) {
     return gitInfo.repoName.trim();
   }
 

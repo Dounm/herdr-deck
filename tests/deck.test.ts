@@ -2143,7 +2143,20 @@ test("git-guard optional adapter classifies ship plans and renderScreen gates [L
     renderScreen({ ...commonRenderState, items: [workingWt], selectedItemKey: workingWt.itemKey }),
   );
   assert.ok(workingRendered.includes("⑂ wt/demo"));
-  assert.ok(workingRendered.includes("herdr-deck ⑂"));
+  assert.ok(!workingRendered.includes("herdr-deck ⑂"));
+  assert.ok(workingRendered.includes("claude │ Idle"));
+
+  // Custom pane name keeps line 1 clean and surfaces repoName on line 2
+  const renamedWt = {
+    ...workingWt,
+    paneLabel: "worktree适配",
+    primaryTitle: "worktree适配",
+  };
+  const renamedRendered = stripAnsi(
+    renderScreen({ ...commonRenderState, items: [renamedWt], selectedItemKey: renamedWt.itemKey }),
+  );
+  assert.ok(renamedRendered.includes("worktree适配"));
+  assert.ok(renamedRendered.includes("herdr-deck · ⑂ wt/demo"));
 
   // resolveProcessInfoCwd unwraps gg run / zsh wrappers to find the agent's real worktree cwd
   const resolved = resolveProcessInfoCwd(
