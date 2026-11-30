@@ -328,6 +328,7 @@ export function resolvePrimaryTitle(
   pane: Pick<PaneInfo, "label"> | undefined,
   workspaceLabel: string,
   cwd?: string | null,
+  gitInfo?: Pick<GitRepoInfo, "isWorktree" | "repoName"> | null,
 ): string {
   const paneLabel = pane?.label?.trim();
   if (paneLabel && !/^\d+$/.test(paneLabel)) {
@@ -337,6 +338,10 @@ export function resolvePrimaryTitle(
   const agentName = agent.name?.trim();
   if (agentName) {
     return agentName;
+  }
+
+  if (gitInfo?.isWorktree && gitInfo.repoName?.trim()) {
+    return gitInfo.repoName.trim();
   }
 
   const baseDir = extractDirBasename(cwd);
@@ -525,7 +530,7 @@ export function buildMultiMachineDeckItems(
       const branch = gitInfo?.branch ?? null;
       const workspaceLabel = ws?.label ?? agent.workspace_id;
       const paneLabel = pane?.label?.trim() || null;
-      const primaryTitle = resolvePrimaryTitle(agent, pane, workspaceLabel, cwd);
+      const primaryTitle = resolvePrimaryTitle(agent, pane, workspaceLabel, cwd, gitInfo);
       const snippet = snippetsByKey.get(itemKey) ?? (!machineId ? snippetsByKey.get(agent.pane_id) : undefined);
 
       items.push({

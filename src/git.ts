@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
-import type { GitRepoInfo } from "./types.ts";
+import { existsSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import type { GitGuardInfo, GitInProgressOp, GitRepoInfo } from "./types.ts";
 
 const GIT_TIMEOUT_MS = 1200;
 const GIT_CACHE_TTL_MS = 5000;
@@ -7,6 +9,28 @@ const GIT_CACHE_TTL_MS = 5000;
 export interface GitCacheEntry {
   info: GitRepoInfo | null;
   fetchedAtMs: number;
+}
+
+function execGit(cwd: string, args: string[]): Promise<{ ok: boolean; stdout: string }> {
+  return new Promise((res) => {
+    execFile(
+      "git",
+      ["--no-optional-locks", ...args],
+      {
+        cwd,
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: 512 * 1024,
+        windowsHide: true,
+      },
+      (err, stdout) => {
+        if (err) {
+          res({ ok: false, stdout: "" });
+          return;
+        }
+        res({ ok: true, stdout });
+      },
+    );
+  });
 }
 
 /**
@@ -74,29 +98,197 @@ export function parseGitPorcelainV2(stdout: string): GitRepoInfo | null {
 }
 
 /**
+ * Parse `git config --get-regexp ^guard\.` output into structured GitGuardInfo.
+ * Returns null if no guard config entries exist.
+ */
+export function parseGitGuardConfig(stdout: string): GitGuardInfo | null {
+  let sawAny = false;
+  let enabled = false;
+  let protectBranch: string | null = null;
+  let syncBranch: string | null = null;
+  let localOnly = false;
+  let autoPushPattern: string | null = null;
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const spaceIdx = line.search(/\s/);
+    if (spaceIdx <= 0) continue;
+    const key = line.slice(0, spaceIdx).toLowerCase();
+    const val = line.slice(spaceIdx).trim();
+    if (!key.startsWith("guard.")) continue;
+    sawAny = true;
+    switch (key) {
+      case "guard.enabled":
+        enabled = val.toLowerCase() === "true";
+        break;
+      case "guard.protectbranch":
+        protectBranch = val || null;
+        break;
+      case "guard.syncbranch":
+        syncBranch = val || null;
+        break;
+      case "guard.localonlybranches":
+        localOnly = val.toLowerCase() === "true";
+        break;
+      case "guard.autopushpattern":
+        autoPushPattern = val || null;
+        break;
+      default:
+        break;
+    }
+  }
+
+  if (!sawAny) return null;
+  return {
+    enabled,
+    protectBranch,
+    syncBranch,
+    localOnly,
+    autoPushPattern,
+  };
+}
+
+export function parseLeftRightCount(stdout: string): { ahead: number; behind: number } | null {
+  const parts = stdout.trim().split(/\s+/);
+  if (parts.length !== 2) return null;
+  const ahead = Number(parts[0]);
+  const behind = Number(parts[1]);
+  if (!Number.isFinite(ahead) || !Number.isFinite(behind)) return null;
+  return { ahead, behind };
+}
+
+export function detectInProgressOp(gitDir: string): GitInProgressOp | null {
+  if (existsSync(join(gitDir, "rebase-merge")) || existsSync(join(gitDir, "rebase-apply"))) {
+    return "rebase";
+  }
+  if (existsSync(join(gitDir, "MERGE_HEAD"))) {
+    return "merge";
+  }
+  if (existsSync(join(gitDir, "CHERRY_PICK_HEAD"))) {
+    return "cherry-pick";
+  }
+  if (existsSync(join(gitDir, "REVERT_HEAD"))) {
+    return "revert";
+  }
+  if (existsSync(join(gitDir, "BISECT_LOG"))) {
+    return "bisect";
+  }
+  return null;
+}
+
+function safeRealpath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+async function detectBaseBranch(cwd: string, remote = "origin"): Promise<string | null> {
+  const sym = await execGit(cwd, ["symbolic-ref", "--quiet", "--short", `refs/remotes/${remote}/HEAD`]);
+  if (sym.ok) {
+    const ref = sym.stdout.trim();
+    const prefix = `${remote}/`;
+    if (ref.startsWith(prefix)) {
+      return ref.slice(prefix.length);
+    }
+  }
+  for (const candidate of ["main", "master"]) {
+    const local = await execGit(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${candidate}`]);
+    if (local.ok) return candidate;
+    const rem = await execGit(cwd, ["show-ref", "--verify", "--quiet", `refs/remotes/${remote}/${candidate}`]);
+    if (rem.ok) return candidate;
+  }
+  return null;
+}
+
+/**
  * Query git repository status for a given directory without acquiring optional locks.
  * Returns null if `cwd` is not inside a git work tree or if git fails/times out.
  */
-export function probeGitRepoInfo(cwd: string): Promise<GitRepoInfo | null> {
-  return new Promise((resolve) => {
-    execFile(
-      "git",
-      ["--no-optional-locks", "status", "--porcelain=v2", "--branch"],
-      {
-        cwd,
-        timeout: GIT_TIMEOUT_MS,
-        maxBuffer: 512 * 1024,
-        windowsHide: true,
-      },
-      (err, stdout) => {
-        if (err) {
-          resolve(null);
-          return;
-        }
-        resolve(parseGitPorcelainV2(stdout));
-      },
-    );
-  });
+export async function probeGitRepoInfo(cwd: string): Promise<GitRepoInfo | null> {
+  const statusRes = await execGit(cwd, ["status", "--porcelain=v2", "--branch"]);
+  if (!statusRes.ok) {
+    return null;
+  }
+  const baseInfo = parseGitPorcelainV2(statusRes.stdout);
+  if (!baseInfo) {
+    return null;
+  }
+
+  const [revParseRes, guardRes] = await Promise.all([
+    execGit(cwd, ["rev-parse", "--git-common-dir", "--show-toplevel", "--git-dir"]),
+    execGit(cwd, ["config", "--get-regexp", "^guard\\."]),
+  ]);
+
+  let isWorktree = false;
+  let mainRepoPath: string | null = null;
+  let repoName: string | null = null;
+  let inProgressOp: GitInProgressOp | null = null;
+
+  if (revParseRes.ok) {
+    const lines = revParseRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length >= 3) {
+      const rawCommon = lines[0]!;
+      const rawTop = lines[1]!;
+      const rawGitDir = lines[2]!;
+      const commonDir = safeRealpath(isAbsolute(rawCommon) ? rawCommon : resolve(cwd, rawCommon));
+      const topLevel = safeRealpath(isAbsolute(rawTop) ? rawTop : resolve(cwd, rawTop));
+      const gitDir = safeRealpath(isAbsolute(rawGitDir) ? rawGitDir : resolve(cwd, rawGitDir));
+
+      mainRepoPath = basename(commonDir) === ".git" ? dirname(commonDir) : topLevel;
+      repoName = basename(mainRepoPath);
+      isWorktree = topLevel !== mainRepoPath;
+      inProgressOp = detectInProgressOp(gitDir);
+    }
+  }
+
+  const guard = guardRes.ok ? parseGitGuardConfig(guardRes.stdout) : null;
+  const baseBranch = guard?.syncBranch || guard?.protectBranch || (await detectBaseBranch(cwd));
+
+  let baseAhead: number | undefined;
+  let baseBehind: number | undefined;
+  let mergedToBase: boolean | undefined;
+
+  if (baseBranch && (isWorktree || (!baseInfo.detached && baseInfo.branch !== baseBranch))) {
+    const localBaseRef = `refs/heads/${baseBranch}`;
+    const [lrRes, ancLocalRes] = await Promise.all([
+      execGit(cwd, ["rev-list", "--left-right", "--count", `HEAD...${localBaseRef}`]),
+      execGit(cwd, ["merge-base", "--is-ancestor", "HEAD", localBaseRef]),
+    ]);
+    if (lrRes.ok) {
+      const counts = parseLeftRightCount(lrRes.stdout);
+      if (counts) {
+        baseAhead = counts.ahead;
+        baseBehind = counts.behind;
+      }
+    }
+    if (ancLocalRes.ok) {
+      mergedToBase = true;
+    } else {
+      const ancRemoteRes = await execGit(cwd, [
+        "merge-base",
+        "--is-ancestor",
+        "HEAD",
+        `refs/remotes/origin/${baseBranch}`,
+      ]);
+      mergedToBase = ancRemoteRes.ok;
+    }
+  }
+
+  return {
+    ...baseInfo,
+    isWorktree,
+    repoName,
+    mainRepoPath,
+    baseBranch,
+    baseAhead,
+    baseBehind,
+    mergedToBase,
+    inProgressOp,
+    guard,
+  };
 }
 
 /**
@@ -154,6 +346,18 @@ export function gitInfoEqual(a: GitRepoInfo | null | undefined, b: GitRepoInfo |
     a.dirtyFiles === b.dirtyFiles &&
     a.ahead === b.ahead &&
     a.behind === b.behind &&
-    Boolean(a.detached) === Boolean(b.detached)
+    Boolean(a.detached) === Boolean(b.detached) &&
+    Boolean(a.isWorktree) === Boolean(b.isWorktree) &&
+    (a.repoName ?? null) === (b.repoName ?? null) &&
+    (a.mainRepoPath ?? null) === (b.mainRepoPath ?? null) &&
+    (a.baseBranch ?? null) === (b.baseBranch ?? null) &&
+    (a.baseAhead ?? undefined) === (b.baseAhead ?? undefined) &&
+    (a.baseBehind ?? undefined) === (b.baseBehind ?? undefined) &&
+    Boolean(a.mergedToBase) === Boolean(b.mergedToBase) &&
+    (a.inProgressOp ?? null) === (b.inProgressOp ?? null) &&
+    Boolean(a.guard?.enabled) === Boolean(b.guard?.enabled) &&
+    (a.guard?.protectBranch ?? null) === (b.guard?.protectBranch ?? null) &&
+    (a.guard?.syncBranch ?? null) === (b.guard?.syncBranch ?? null) &&
+    Boolean(a.guard?.localOnly) === Boolean(b.guard?.localOnly)
   );
 }

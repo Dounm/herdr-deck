@@ -31,6 +31,7 @@ export interface RenderState {
   showSleeping?: boolean;
   showRemote?: boolean;
   toggleRemoteKey?: string;
+  gitGuardAvailable?: boolean;
   showHelp: boolean;
   previewText: string;
   replyDraft: string;
@@ -113,7 +114,9 @@ export function renderScreen(state: RenderState): string {
   let hardwareCursor: { row: number; col: number } | null = null;
 
   if (state.showHelp) {
-    lines.push(...renderCheatsheetBody(cols, bodyRows, theme, state.toggleRemoteKey));
+    lines.push(
+      ...renderCheatsheetBody(cols, bodyRows, theme, state.toggleRemoteKey, state.gitGuardAvailable),
+    );
   } else {
     const stacked = cols < 82;
     if (stacked) {
@@ -441,22 +444,47 @@ function renderGitBadge(
   if (!info) return "";
 
   const statusParts: string[] = [];
+  if (info.inProgressOp) {
+    statusParts.push(`${bg}${theme.statusUrgent}⚡${info.inProgressOp}${RESET}`);
+  }
+  const onProtectedBranch = Boolean(
+    info.guard?.enabled &&
+      info.guard.protectBranch &&
+      !info.isWorktree &&
+      !info.detached &&
+      info.branch === info.guard.protectBranch,
+  );
+  if (onProtectedBranch) {
+    statusParts.push(`${bg}${theme.statusUrgent}🔒${RESET}`);
+  }
   if (info.dirtyFiles > 0) {
     statusParts.push(`${bg}${theme.gitDirty}*${info.dirtyFiles}${RESET}`);
   }
-  if (info.ahead > 0) {
-    statusParts.push(`${bg}${theme.gitAhead}↑${info.ahead}${RESET}`);
+
+  const showBaseDelta =
+    info.baseAhead !== undefined || info.baseBehind !== undefined;
+  const effectiveAhead = showBaseDelta ? (info.baseAhead ?? 0) : info.ahead;
+  const effectiveBehind = showBaseDelta ? (info.baseBehind ?? 0) : info.behind;
+
+  if (info.isWorktree && info.mergedToBase && info.dirtyFiles === 0 && !info.inProgressOp && effectiveAhead === 0) {
+    statusParts.push(`${bg}${theme.statusReview}✓merged${RESET}`);
+  } else {
+    if (effectiveAhead > 0) {
+      statusParts.push(`${bg}${theme.gitAhead}↑${effectiveAhead}${RESET}`);
+    }
+    if (effectiveBehind > 0) {
+      statusParts.push(`${bg}${theme.gitBehind}↓${effectiveBehind}${RESET}`);
+    }
   }
-  if (info.behind > 0) {
-    statusParts.push(`${bg}${theme.gitBehind}↓${info.behind}${RESET}`);
-  }
+
   const statusStr = statusParts.join(`${bg} `);
 
   if (!includeBranch) {
     return statusStr;
   }
 
-  const branchPrefix = `${bg}${theme.gitBranch}⎇ `;
+  const icon = info.isWorktree ? "⑂" : "⎇";
+  const branchPrefix = `${bg}${theme.gitBranch}${icon} `;
   const statusCols = statusStr ? visibleWidth(statusStr) + 1 : 0;
   let branchText = info.branch;
 
@@ -936,6 +964,7 @@ function renderCheatsheetBody(
   height: number,
   theme: DeckTheme,
   toggleRemoteKey?: string,
+  gitGuardAvailable?: boolean,
 ): string[] {
   const remoteKeyLabel = formatDeckKeyLabel(toggleRemoteKey ?? DEFAULT_TOGGLE_REMOTE_KEY);
   const modalWidth = Math.min(72, Math.max(44, cols - 6));
@@ -966,6 +995,9 @@ function renderCheatsheetBody(
       rows: [
         ["R (Shift+r)", "原地重命名选中 Pane（留空回车清除名称）"],
         ["X (Shift+x)", "关闭空闲 / 休眠 Agent（发 Ctrl+D，保留 Pane）"],
+        ...(gitGuardAvailable
+          ? [["L (Shift+l)", "一键交付收尾（commit/land 并关闭 Pane 与 worktree）"] as [string, string]]
+          : []),
         ["m", "将「待审阅」项标记为已阅并移向下一待办"],
         [remoteKeyLabel, "展开或隐藏其他机器的 Session"],
         ["f", "循环切换过滤视图（全部 / 仅待办 / 活跃）"],
@@ -1080,11 +1112,20 @@ function renderFooterBar(state: RenderState, cols: number, theme: DeckTheme): st
       visibleItems[0] ??
       null;
     const canCloseSelected = selected !== null && canCloseIdleAgent(selected);
+    const canShipWithGuard = Boolean(
+      state.gitGuardAvailable &&
+        selected &&
+        !selected.machineId &&
+        selected.gitInfo?.guard?.enabled &&
+        selected.group !== "working" &&
+        selected.group !== "needs_you",
+    );
     hints = [
       ["j/k", "切换"],
       ["Enter", "进入终端"],
       ["r", "回复"],
       canCloseSelected ? ["X", "关闭"] : ["y/n", "审批"],
+      ...(canShipWithGuard ? [["L", "交付收尾"] as [string, string]] : []),
       ["m", "已阅"],
       ["?", "全部快捷键"],
     ];

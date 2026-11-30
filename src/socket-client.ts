@@ -195,6 +195,10 @@ export class HerdrSocketClient {
     await this.request("pane.focus", { pane_id: paneId });
   }
 
+  async closePane(paneId: string): Promise<void> {
+    await this.request("pane.close", { pane_id: paneId });
+  }
+
   async focusWorkspace(workspaceId: string): Promise<void> {
     await this.request("workspace.focus", { workspace_id: workspaceId });
   }

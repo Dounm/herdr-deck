@@ -5,6 +5,14 @@ import {
 } from "./close-agent.ts";
 import { refreshGitInfoForCwds, type GitCacheEntry } from "./git.ts";
 import {
+  buildAgentCommitAndLandPrompt,
+  classifyShipPlan,
+  detectGitGuardBinary,
+  isReadyToAutoCloseAfterShip,
+  runGitGuardLand,
+  runGitGuardRemoveWorktree,
+} from "./git-guard.ts";
+import {
   buildOsc11Query,
   detectTerminalAppearanceFromEnv,
   extractOsc11FromInput,
@@ -128,6 +136,17 @@ export async function runTuiApp(): Promise<void> {
   const gitCache = new Map<string, GitCacheEntry>();
   const gitInfoByCwd = new Map<string, GitRepoInfo | null>();
   let gitRefreshInFlight = false;
+  let ggBinary: string | null = null;
+  const shippingItemKeys = new Set<string>();
+  const autoCloseAfterShipKeys = new Set<string>();
+
+  void detectGitGuardBinary().then((bin) => {
+    if (exiting) return;
+    ggBinary = bin;
+    if (bin) {
+      scheduleRender();
+    }
+  });
 
   let items: DeckAgentItem[] = [];
   let selectedItemKey: string | null = null;
@@ -181,6 +200,7 @@ export async function runTuiApp(): Promise<void> {
     showSleeping,
     showRemote,
     toggleRemoteKey,
+    gitGuardAvailable: Boolean(ggBinary),
     showHelp,
     previewText,
     replyDraft,
@@ -303,6 +323,12 @@ export async function runTuiApp(): Promise<void> {
     for (const key of lastFetchedRevision.keys()) {
       if (!activeKeys.has(key)) lastFetchedRevision.delete(key);
     }
+    for (const key of autoCloseAfterShipKeys) {
+      if (!activeKeys.has(key)) autoCloseAfterShipKeys.delete(key);
+    }
+    for (const key of shippingItemKeys) {
+      if (!activeKeys.has(key)) shippingItemKeys.delete(key);
+    }
   };
 
   const scheduleFollowUp = (delayMs: number, fn: () => void): NodeJS.Timeout => {
@@ -335,6 +361,18 @@ export async function runTuiApp(): Promise<void> {
         if (changed && snapshot) {
           rebuildItemsFromSnapshot();
           scheduleRender();
+        }
+        if (ggBinary && autoCloseAfterShipKeys.size > 0) {
+          for (const item of items) {
+            if (
+              autoCloseAfterShipKeys.has(item.itemKey) &&
+              !shippingItemKeys.has(item.itemKey) &&
+              isReadyToAutoCloseAfterShip(item)
+            ) {
+              autoCloseAfterShipKeys.delete(item.itemKey);
+              void closePaneAndRemoveWorktree(item);
+            }
+          }
         }
       })
       .finally(() => {
@@ -1135,6 +1173,119 @@ export async function runTuiApp(): Promise<void> {
     }
   };
 
+  const closePaneAndRemoveWorktree = async (item: DeckAgentItem) => {
+    if (exiting || shippingItemKeys.has(item.itemKey)) return;
+    shippingItemKeys.add(item.itemKey);
+
+    const prevVisibleKeys = getCurrentVisible().map((x) => x.itemKey);
+    pendingRemovalAnchor = {
+      itemKey: item.itemKey,
+      prevVisibleKeys,
+      createdAtMs: Date.now(),
+    };
+
+    try {
+      try {
+        await client.closePane(item.paneId);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/not[_\s-]?found/i.test(msg)) {
+          if (pendingRemovalAnchor?.itemKey === item.itemKey) {
+            pendingRemovalAnchor = null;
+          }
+          setToast(`关闭 Pane 失败: ${msg}`, "error", 3200);
+          return;
+        }
+      }
+
+      if (ggBinary && item.gitInfo?.isWorktree && item.cwd) {
+        // Wait briefly so the closed pane's process releases the worktree directory before removal.
+        await new Promise((r) => setTimeout(r, 350));
+        if (exiting) return;
+        const rmRes = await runGitGuardRemoveWorktree(
+          ggBinary,
+          item.cwd,
+          item.gitInfo.mainRepoPath,
+        );
+        if (rmRes.ok) {
+          setToast(`已关闭 ${item.primaryTitle} 并移除 worktree`, "ok", 2600);
+        } else {
+          setToast(`Pane 已关闭，移除 worktree 提示: ${rmRes.output.split(/\r?\n/)[0] ?? ""}`, "warn", 3400);
+        }
+      } else {
+        setToast(`已关闭 ${item.primaryTitle} Pane`, "ok", 2200);
+      }
+
+      void refreshSnapshot(true);
+    } finally {
+      shippingItemKeys.delete(item.itemKey);
+    }
+  };
+
+  const shipAndCleanSelected = async () => {
+    const sel = getSelectedItem();
+    if (!sel || exiting || !ggBinary) return;
+
+    if (shippingItemKeys.has(sel.itemKey)) {
+      setToast(`正在交付收尾 ${sel.primaryTitle}…`, "info", 1600);
+      return;
+    }
+
+    const plan = classifyShipPlan(sel);
+    if (plan.kind === "blocked") {
+      setToast(plan.reason, "warn", 2800);
+      return;
+    }
+
+    if (plan.kind === "close_and_prune") {
+      await closePaneAndRemoveWorktree(sel);
+      return;
+    }
+
+    if (plan.kind === "agent_commit_and_land") {
+      autoCloseAfterShipKeys.add(sel.itemKey);
+      const prompt = buildAgentCommitAndLandPrompt(sel.gitInfo?.baseBranch);
+      try {
+        await client.sendAgentPrompt(sel.paneId, prompt);
+        setToast(`已派发 commit + gg land → ${sel.primaryTitle}（完成后自动收尾）`, "ok", 3200);
+        scheduleFollowUp(1500, () => {
+          triggerGitRefresh(true);
+          void refreshSnapshot(true);
+        });
+      } catch (err) {
+        autoCloseAfterShipKeys.delete(sel.itemKey);
+        setToast(
+          `发送交付指令失败: ${err instanceof Error ? err.message : String(err)}`,
+          "error",
+          3200,
+        );
+      }
+      return;
+    }
+
+    // plan.kind === "direct_land_and_close"
+    shippingItemKeys.add(sel.itemKey);
+    setToast(`正在执行 gg land → ${sel.primaryTitle}…`, "info", 3000);
+    try {
+      const landRes = await runGitGuardLand(ggBinary, sel.cwd!);
+      if (exiting) return;
+      if (!landRes.ok) {
+        if (landRes.isConflict) {
+          setToast(`gg land 发生 rebase 冲突，按 [r] 让 Agent 解决或 [Enter] 进终端`, "warn", 4200);
+        } else {
+          const firstLine = landRes.output.split(/\r?\n/)[0] ?? "未知错误";
+          setToast(`gg land 失败: ${firstLine}`, "error", 3600);
+        }
+        triggerGitRefresh(true);
+        return;
+      }
+      shippingItemKeys.delete(sel.itemKey);
+      await closePaneAndRemoveWorktree(sel);
+    } finally {
+      shippingItemKeys.delete(sel.itemKey);
+    }
+  };
+
   const handleListModeKey = async (key: ParsedKey) => {
     if (key.kind === "ctrl" && key.key === "c") {
       await cleanupAndExit(0);
@@ -1268,6 +1419,9 @@ export async function runTuiApp(): Promise<void> {
         }
         case "X":
           await closeSelectedIdleAgent();
+          return;
+        case "L":
+          await shipAndCleanSelected();
           return;
         case "m":
           markSelectedReviewed();

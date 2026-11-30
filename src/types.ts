@@ -143,12 +143,31 @@ export interface MachineProfile {
   selected: boolean;
 }
 
+export type GitInProgressOp = "rebase" | "merge" | "cherry-pick" | "revert" | "bisect";
+
+export interface GitGuardInfo {
+  enabled: boolean;
+  protectBranch?: string | null;
+  syncBranch?: string | null;
+  localOnly?: boolean;
+  autoPushPattern?: string | null;
+}
+
 export interface GitRepoInfo {
   branch: string;
   dirtyFiles: number;
   ahead: number;
   behind: number;
   detached?: boolean;
+  isWorktree?: boolean;
+  repoName?: string | null;
+  mainRepoPath?: string | null;
+  baseBranch?: string | null;
+  baseAhead?: number;
+  baseBehind?: number;
+  mergedToBase?: boolean;
+  inProgressOp?: GitInProgressOp | null;
+  guard?: GitGuardInfo | null;
 }
 
 export interface DeckAgentItem {

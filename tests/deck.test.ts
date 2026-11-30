@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -19,7 +20,20 @@ import {
   isAgentNotFoundError,
   resolveSelectionAfterRemoval,
 } from "../src/close-agent.ts";
-import { parseGitPorcelainV2, refreshGitInfoForCwds, type GitCacheEntry } from "../src/git.ts";
+import {
+  parseGitGuardConfig,
+  parseGitPorcelainV2,
+  parseLeftRightCount,
+  probeGitRepoInfo,
+  refreshGitInfoForCwds,
+  type GitCacheEntry,
+} from "../src/git.ts";
+import {
+  buildAgentCommitAndLandPrompt,
+  classifyShipPlan,
+  isGitGuardEnabledForItem,
+  isReadyToAutoCloseAfterShip,
+} from "../src/git-guard.ts";
 import { parseTerminalInput, toHerdrKeySpec } from "../src/keys.ts";
 import {
   buildDeckAgentItems,
@@ -1931,4 +1945,174 @@ toggle_remote = "M"
   assert.equal(normalizeDeckKeySpec("q"), "space");
   assert.equal(normalizeDeckKeySpec("m"), "space");
   assert.equal(normalizeDeckKeySpec("tab"), "tab");
+});
+
+test("parseGitGuardConfig, parseLeftRightCount, and real worktree probing", async () => {
+  const guardCfg = parseGitGuardConfig(`
+guard.enabled true
+guard.protectbranch main
+guard.syncbranch main
+guard.localonlybranches true
+guard.autopushpattern feat/*
+`);
+  assert.deepEqual(guardCfg, {
+    enabled: true,
+    protectBranch: "main",
+    syncBranch: "main",
+    localOnly: true,
+    autoPushPattern: "feat/*",
+  });
+  assert.equal(parseGitGuardConfig(""), null);
+  assert.deepEqual(parseLeftRightCount("3\t1\n"), { ahead: 3, behind: 1 });
+  assert.equal(parseLeftRightCount("invalid"), null);
+
+  const root = mkdtempSync(join(tmpdir(), "herdr-deck-wt-test-"));
+  const repoDir = join(root, "demo-repo");
+  const wtDir = join(root, "wt--1130-demo");
+  try {
+    execFileSync("git", ["init", "-b", "main", repoDir], { stdio: "ignore" });
+    execFileSync("git", ["-C", repoDir, "config", "user.email", "test@example.com"]);
+    execFileSync("git", ["-C", repoDir, "config", "user.name", "Tester"]);
+    execFileSync("git", ["-C", repoDir, "config", "guard.enabled", "true"]);
+    execFileSync("git", ["-C", repoDir, "config", "guard.protectBranch", "main"]);
+    writeFileSync(join(repoDir, "README.md"), "hello\n");
+    execFileSync("git", ["-C", repoDir, "add", "README.md"]);
+    execFileSync("git", ["-C", repoDir, "commit", "-m", "init"], { stdio: "ignore" });
+
+    execFileSync("git", ["-C", repoDir, "worktree", "add", "-b", "wt/demo-1", wtDir], { stdio: "ignore" });
+
+    // Linked worktree starts merged & clean
+    const wtMergedInfo = await probeGitRepoInfo(wtDir);
+    assert.ok(wtMergedInfo);
+    assert.equal(wtMergedInfo.isWorktree, true);
+    assert.equal(wtMergedInfo.repoName, "demo-repo");
+    assert.equal(wtMergedInfo.branch, "wt/demo-1");
+    assert.equal(wtMergedInfo.baseBranch, "main");
+    assert.equal(wtMergedInfo.baseAhead, 0);
+    assert.equal(wtMergedInfo.mergedToBase, true);
+    assert.equal(wtMergedInfo.guard?.enabled, true);
+
+    // Title resolves to repoName instead of wt--1130-demo
+    assert.equal(
+      resolvePrimaryTitle({ name: null }, undefined, "misc", wtDir, wtMergedInfo),
+      "demo-repo",
+    );
+
+    // Commit in worktree -> baseAhead = 1, mergedToBase = false
+    writeFileSync(join(wtDir, "feature.txt"), "work\n");
+    execFileSync("git", ["-C", wtDir, "add", "feature.txt"]);
+    execFileSync("git", ["-C", wtDir, "commit", "-m", "feat"], { stdio: "ignore" });
+    const wtAheadInfo = await probeGitRepoInfo(wtDir);
+    assert.ok(wtAheadInfo);
+    assert.equal(wtAheadInfo.baseAhead, 1);
+    assert.equal(wtAheadInfo.mergedToBase, false);
+
+    // Main repo probe
+    const mainInfo = await probeGitRepoInfo(repoDir);
+    assert.ok(mainInfo);
+    assert.equal(mainInfo.isWorktree, false);
+    assert.equal(mainInfo.repoName, "demo-repo");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("git-guard optional adapter classifies ship plans and renderScreen gates [L] hint", () => {
+  const baseItem = {
+    itemKey: "w1:p1",
+    machineId: null,
+    machineLabel: null,
+    paneId: "w1:p1",
+    workspaceId: "w1",
+    tabId: "w1:t1",
+    workspaceLabel: "dev",
+    workspaceNumber: 1,
+    tabLabel: "main",
+    paneLabel: null,
+    primaryTitle: "herdr-deck",
+    branch: "wt/demo",
+    cwd: "/tmp/wt--demo",
+    agentKind: "claude",
+    agentDisplayName: "claude",
+    rawStatus: "idle" as const,
+    effectiveStatus: "idle" as const,
+    group: "idle" as const,
+    sinceMs: 1_700_000_000_000,
+    summary: "Idle",
+    stateChangeSeq: 1,
+    revision: 1,
+    focusedInHerdr: false,
+    gitInfo: {
+      branch: "wt/demo",
+      dirtyFiles: 2,
+      ahead: 0,
+      behind: 0,
+      isWorktree: true,
+      repoName: "herdr-deck",
+      baseBranch: "main",
+      baseAhead: 0,
+      baseBehind: 0,
+      mergedToBase: false,
+      inProgressOp: null,
+      guard: { enabled: true, protectBranch: "main" },
+    },
+  };
+
+  assert.equal(isGitGuardEnabledForItem(baseItem, null), false);
+  assert.equal(isGitGuardEnabledForItem(baseItem, "/usr/local/bin/git-guard"), true);
+  assert.equal(classifyShipPlan(baseItem).kind, "agent_commit_and_land");
+  assert.ok(buildAgentCommitAndLandPrompt("main").includes("git-guard land"));
+
+  assert.equal(
+    classifyShipPlan({
+      ...baseItem,
+      gitInfo: { ...baseItem.gitInfo, dirtyFiles: 0, baseAhead: 2 },
+    }).kind,
+    "direct_land_and_close",
+  );
+
+  const mergedClean = {
+    ...baseItem,
+    gitInfo: { ...baseItem.gitInfo, dirtyFiles: 0, baseAhead: 0, mergedToBase: true },
+  };
+  assert.equal(classifyShipPlan(mergedClean).kind, "close_and_prune");
+  assert.equal(isReadyToAutoCloseAfterShip(mergedClean), true);
+  assert.equal(isReadyToAutoCloseAfterShip({ ...mergedClean, rawStatus: "working" }), false);
+
+  assert.equal(
+    classifyShipPlan({
+      ...baseItem,
+      gitInfo: { ...baseItem.gitInfo, isWorktree: false, branch: "main" },
+    }).kind,
+    "blocked",
+  );
+
+  // Render gating: without gitGuardAvailable, [L] 交付收尾 must not appear
+  const commonRenderState = {
+    cols: 110,
+    rows: 24,
+    items: [mergedClean],
+    selectedItemKey: mergedClean.itemKey,
+    focusMode: "list" as const,
+    filterTab: "all" as const,
+    showIdle: true,
+    showHelp: false,
+    previewText: "",
+    replyDraft: "",
+    replyCursor: 0,
+    renameDraft: "",
+    renameCursor: 0,
+    toastMessage: null,
+    toastKind: "info" as const,
+    spinnerTick: 0,
+    nowMs: 1_700_000_010_000,
+  };
+
+  const withoutGg = stripAnsi(renderScreen({ ...commonRenderState, gitGuardAvailable: false }));
+  assert.ok(!withoutGg.includes("交付收尾"));
+  assert.ok(withoutGg.includes("⑂ wt/demo"));
+  assert.ok(withoutGg.includes("✓merged"));
+
+  const withGg = stripAnsi(renderScreen({ ...commonRenderState, gitGuardAvailable: true }));
+  assert.ok(withGg.includes("[L] 交付收尾"));
 });
