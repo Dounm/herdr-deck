@@ -995,8 +995,7 @@ function renderCheatsheetBody(
     {
       heading: "导航与跳转",
       rows: [
-        ["j / k / ↑ / ↓", "上下切换 Agent，右侧实时预览最新输出"],
-        ["g / G", "跳到队列顶部 / 底部"],
+        ["j / k / ↑ / ↓ / g / G", "上下切换 Agent · 跳到顶部/底部"],
         ["Enter", "深入进入选中 Agent 的真实终端并关闭面板"],
         ["q / Esc", "关闭 Herdr Deck 弹窗"],
       ],
@@ -1015,8 +1014,9 @@ function renderCheatsheetBody(
       rows: [
         ["R (Shift+r)", "原地重命名选中 Pane（留空回车清除名称）"],
         ["X (Shift+x)", "关闭空闲 / 休眠 Agent（发 Ctrl+D，保留 Pane）"],
+        ["C (Shift+c)", "让 Agent 做一次本地 commit（保留现场继续开发）"],
         ...(gitGuardAvailable
-          ? [["L (Shift+l)", "一键交付收尾（commit/land 并关闭 Pane 与 worktree）"] as [string, string]]
+          ? [["M (Shift+m)", "一键合并收尾（commit/land 并关闭 Pane 与 worktree）"] as [string, string]]
           : []),
         ["m", "将「待审阅」项标记为已阅并移向下一待办"],
         [remoteKeyLabel, "展开或隐藏其他机器的 Session"],
@@ -1132,6 +1132,14 @@ function renderFooterBar(state: RenderState, cols: number, theme: DeckTheme): st
       visibleItems[0] ??
       null;
     const canCloseSelected = selected !== null && canCloseIdleAgent(selected);
+    const canCheckpointCommit = Boolean(
+      selected &&
+        !selected.machineId &&
+        selected.gitInfo &&
+        selected.gitInfo.dirtyFiles > 0 &&
+        selected.group !== "working" &&
+        selected.group !== "needs_you",
+    );
     const canShipWithGuard = Boolean(
       state.gitGuardAvailable &&
         selected &&
@@ -1145,7 +1153,8 @@ function renderFooterBar(state: RenderState, cols: number, theme: DeckTheme): st
       ["Enter", "进入终端"],
       ["r", "回复"],
       canCloseSelected ? ["X", "关闭"] : ["y/n", "审批"],
-      ...(canShipWithGuard ? [["L", "交付收尾"] as [string, string]] : []),
+      ...(canCheckpointCommit ? [["C", "提交"] as [string, string]] : []),
+      ...(canShipWithGuard ? [["M", "合并收尾"] as [string, string]] : []),
       ["m", "已阅"],
       ["?", "全部快捷键"],
     ];

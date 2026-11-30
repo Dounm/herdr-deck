@@ -29,7 +29,9 @@ import {
   type GitCacheEntry,
 } from "../src/git.ts";
 import {
+  buildAgentCheckpointCommitPrompt,
   buildAgentCommitAndLandPrompt,
+  classifyCheckpointCommit,
   classifyShipPlan,
   isGitGuardEnabledForItem,
   isReadyToAutoCloseAfterShip,
@@ -2109,12 +2111,24 @@ test("git-guard optional adapter classifies ship plans and renderScreen gates [L
   };
 
   const withoutGg = stripAnsi(renderScreen({ ...commonRenderState, gitGuardAvailable: false }));
-  assert.ok(!withoutGg.includes("交付收尾"));
+  assert.ok(!withoutGg.includes("合并收尾"));
   assert.ok(withoutGg.includes("⑂ wt/demo"));
   assert.ok(withoutGg.includes("✓merged"));
 
   const withGg = stripAnsi(renderScreen({ ...commonRenderState, gitGuardAvailable: true }));
-  assert.ok(withGg.includes("[L] 交付收尾"));
+  assert.ok(withGg.includes("[M] 合并收尾"));
+
+  // Shift+C checkpoint commit plan and [C] hint
+  assert.equal(classifyCheckpointCommit(baseItem).kind, "commit");
+  assert.equal(classifyCheckpointCommit(mergedClean).kind, "blocked");
+  const checkpointPrompt = buildAgentCheckpointCommitPrompt();
+  assert.ok(checkpointPrompt.includes("git commit"));
+  assert.ok(checkpointPrompt.includes("不要执行 git-guard land"));
+
+  const dirtyRendered = stripAnsi(
+    renderScreen({ ...commonRenderState, items: [baseItem], selectedItemKey: baseItem.itemKey, gitGuardAvailable: false }),
+  );
+  assert.ok(dirtyRendered.includes("[C] 提交"));
 
   // Working/review worktree items also show worktree marker and branch in left card list
   const workingWt = {

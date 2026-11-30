@@ -5,7 +5,9 @@ import {
 } from "./close-agent.ts";
 import { refreshGitInfoForCwds, type GitCacheEntry } from "./git.ts";
 import {
+  buildAgentCheckpointCommitPrompt,
   buildAgentCommitAndLandPrompt,
+  classifyCheckpointCommit,
   classifyShipPlan,
   detectGitGuardBinary,
   isReadyToAutoCloseAfterShip,
@@ -1222,6 +1224,32 @@ export async function runTuiApp(): Promise<void> {
     }
   };
 
+  const checkpointCommitSelected = async () => {
+    const sel = getSelectedItem();
+    if (!sel || exiting) return;
+
+    const plan = classifyCheckpointCommit(sel);
+    if (plan.kind === "blocked") {
+      setToast(plan.reason, "warn", 2600);
+      return;
+    }
+
+    try {
+      await client.sendAgentPrompt(sel.paneId, buildAgentCheckpointCommitPrompt());
+      setToast(`已派发本地 commit → ${sel.primaryTitle}（保留 worktree 继续开发）`, "ok", 2800);
+      scheduleFollowUp(1500, () => {
+        triggerGitRefresh(true);
+        void refreshSnapshot(true);
+      });
+    } catch (err) {
+      setToast(
+        `发送提交指令失败: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+        3200,
+      );
+    }
+  };
+
   const shipAndCleanSelected = async () => {
     const sel = getSelectedItem();
     if (!sel || exiting || !ggBinary) return;
@@ -1420,7 +1448,10 @@ export async function runTuiApp(): Promise<void> {
         case "X":
           await closeSelectedIdleAgent();
           return;
-        case "L":
+        case "C":
+          await checkpointCommitSelected();
+          return;
+        case "M":
           await shipAndCleanSelected();
           return;
         case "m":

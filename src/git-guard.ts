@@ -127,6 +127,39 @@ export function buildAgentCommitAndLandPrompt(baseBranch?: string | null): strin
   return `请检查当前工作区改动，生成简洁准确的 commit message 并提交，然后执行 git-guard land${target} 完成变基合入与推送；若遇到 rebase 冲突，请原地解决并 git rebase --continue 后重新执行 git-guard land。`;
 }
 
+export type CheckpointCommitPlan =
+  | { kind: "commit" }
+  | { kind: "blocked"; reason: string };
+
+export function classifyCheckpointCommit(
+  item: Pick<DeckAgentItem, "machineId" | "cwd" | "gitInfo" | "rawStatus">,
+): CheckpointCommitPlan {
+  if (item.machineId) {
+    return { kind: "blocked", reason: "远端机器暂不支持快捷提交" };
+  }
+  if (!item.cwd || !item.gitInfo) {
+    return { kind: "blocked", reason: "当前会话不在 Git 仓库中" };
+  }
+  if (item.rawStatus === "working" || item.rawStatus === "blocked") {
+    return { kind: "blocked", reason: "请等待 Agent 完成当前回合或先处理审批" };
+  }
+  const protectedBranch = item.gitInfo.guard?.enabled ? item.gitInfo.guard.protectBranch : null;
+  if (!item.gitInfo.isWorktree && protectedBranch && item.gitInfo.branch === protectedBranch) {
+    return {
+      kind: "blocked",
+      reason: `当前位于受保护分支 ${protectedBranch}，请勿直接提交`,
+    };
+  }
+  if (item.gitInfo.dirtyFiles <= 0) {
+    return { kind: "blocked", reason: "当前工作区干净，没有需要提交的改动" };
+  }
+  return { kind: "commit" };
+}
+
+export function buildAgentCheckpointCommitPrompt(): string {
+  return "请检查当前工作区改动，生成简洁准确的 commit message 并执行一次本地 git commit。注意：本次仅做阶段性本地提交，不要执行 git-guard land、gg land 或 git push，保留当前分支和 worktree 以便继续后续开发。";
+}
+
 export interface GitGuardExecResult {
   ok: boolean;
   output: string;
