@@ -36,14 +36,14 @@
 
 - **注意力五级分诊队列（Attention Hierarchy）**：
   - **`! NEEDS YOU`**：处于 `blocked` 阻塞审批或提问的 Agent，置顶高亮并显示已等待时长 `⚑ mm:ss`，自动从屏幕底部提取卡点摘要。
-  - **`✓ READY FOR REVIEW`**：刚完成任务等待检阅（`done`），在右侧看完结果后按 `m` / `Space` 即可原地标记已阅（无需切进终端）。
+  - **`✓ READY FOR REVIEW`**：刚完成任务等待检阅（`done`），在右侧看完结果后按 `m` 即可原地标记已阅（无需切进终端）。
   - **`↻ WORKING`**：后台推进中的 Agent，通过插件事件钩子精准记录并跳动**本轮 Working 耗时 `↻ mm:ss`**。
   - **`○ IDLE`**：空闲待命的 Agent（支持按 `z` 一键隐藏/展开）。
   - **`☾ SLEEPING`**：冷休眠分组，收纳长期闲置或手动置入的 Session。支持按 `s` 手动休眠 / 唤醒（仅空闲或待审阅项），并默认在静置 **24 小时**后自动沉降（可通过环境变量 `HERDR_DECK_SLEEP_AFTER_HOURS` 覆盖小时数，设为 `0` 禁用自动沉降）；仅在 Agent 重新进入 `working` 时自动唤醒；每次呼出默认折叠，按 `S`（`Shift+s`）随时展开或折叠。
 - **高辨识度命名 + 稳定哈希分色**：
   - 优先展示 `pane.label`（忽略纯数字），缺失时回退为 `agent.name` / 目录末段名 / `workspace` 名，并为不同名称分配稳定的 Gruvbox 亮色，同一 Workspace 下开多个 Agent 也能一眼分辨。
 - **多机器（SSH Machines）聚合控制**：
-  - 自动发现通过 `herdr machine add` 添加且处于启用状态的远端机器，后台异步并发聚合其所有 Agent 到统一队列（卡片次行与预览栏带 `@machine` 紫色徽章），无需等待远端连接即可秒开本机列表。
+  - 自动发现通过 `herdr machine add` 添加且处于启用状态的远端机器；**默认仅展示本机 Session** 保持聚焦，按 `Space`（可在 `~/.config/herdr/config.toml` 中通过 `[deck.keys].toggle_remote` 自定义）随时展开 / 隐藏远端机器的 Agent（卡片次行与预览栏带 `@machine` 紫色徽章）。
   - 支持对远端 Agent 实时预览终端快照、原地审批（`y`/`n`/`1-4`）、内联回复（`r`）、原地重命名（`R`）及优雅关闭空闲/休眠 Agent（`X`）；远端项禁用 `Enter` 跳转以避免误切本地终端。
 - **右侧 ANSI 彩色实时快照（智能软换行）**：
   - 拉取 `recent_unwrapped` 完整逻辑行，按右侧预览卡片宽度自动软换行并跨行延续 ANSI 颜色样式；纯分隔横线自动裁剪为单行不折行。
@@ -116,7 +116,8 @@ herdr server reload-config
 | | `Ctrl+U` / `Ctrl+W` | 清空光标前文本 / 删除前一个词 |
 | **队列与 Pane 管理** | `R`（`Shift+r`） | 原地重命名选中 Pane（自动预填当前名，留空回车清除） |
 | | `X`（`Shift+x`） | 一键关闭空闲 / 休眠 Agent（发 `Ctrl+D` 优雅退出，保留 Pane / Shell） |
-| | `m` / `Space` | 将「待审阅」项标记为已阅并移向下一待办 |
+| | `m` | 将「待审阅」项标记为已阅并移向下一待办 |
+| | `Space` | 展开 / 隐藏其他机器的 Session（默认仅本机，可通过 `[deck.keys].toggle_remote` 配置） |
 | | `f` | 循环切换过滤视图（全部 / 仅待办 / 活跃） |
 | | `z` | 展开或隐藏 `IDLE` 空闲分组 |
 | | `s` | 休眠 / 唤醒当前选中项（仅空闲 / 待审阅） |

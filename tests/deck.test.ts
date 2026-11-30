@@ -466,6 +466,7 @@ test("git porcelain v2 parser, TTL cache, and UI rendering replace paneId with g
     focusMode: "list",
     filterTab: "all",
     showIdle: true,
+    showRemote: true,
     showHelp: false,
     previewText: "Ready.",
     replyDraft: "",
@@ -603,6 +604,7 @@ test("multi-machine aggregation isolates colliding paneIds, timers, and renders 
     focusMode: "list",
     filterTab: "all",
     showIdle: true,
+    showRemote: true,
     showHelp: false,
     previewText: "Benchmark step 3/10",
     replyDraft: "",
@@ -1641,7 +1643,9 @@ test("renderScreen renders [X] 关闭 contextually for local/remote idle & sleep
   assert.ok(!localLines[rows - 1]!.includes("[y/n] 审批"));
 
   // 2) Remote sleeping selected -> shows [X] 关闭 + remote hint in inline box & footer bar
-  const remoteLines = extractRows(renderScreen({ ...baseState, selectedItemKey: remoteSleeping.itemKey }));
+  const remoteLines = extractRows(
+    renderScreen({ ...baseState, showRemote: true, selectedItemKey: remoteSleeping.itemKey }),
+  );
   assert.equal(remoteLines.length, rows);
   for (const [idx, line] of remoteLines.entries()) {
     assert.equal(visibleWidth(line), cols, `remoteSleeping row ${idx} width mismatch: "${line}"`);
@@ -1683,7 +1687,12 @@ test("renderScreen renders [X] 关闭 contextually for local/remote idle & sleep
     assert.ok(localMidLines.join("\n").includes("[X] 关闭"), `expected [X] 关闭 in cols=${testCols} local frame`);
 
     const remoteMidLines = extractRows(
-      renderScreen({ ...baseState, cols: testCols, selectedItemKey: remoteSleeping.itemKey }),
+      renderScreen({
+        ...baseState,
+        cols: testCols,
+        showRemote: true,
+        selectedItemKey: remoteSleeping.itemKey,
+      }),
     );
     assert.equal(remoteMidLines.length, rows);
     for (const [idx, line] of remoteMidLines.entries()) {
@@ -1822,4 +1831,104 @@ test("summarizeScreenLines strips agy-powerline (lines & pills), prompt box, and
     "⏳ ●●●●●●●●┃●● 72.9% rem │ 🔄 Reset: 33m",
   ].join("\n");
   assert.equal(summarizeScreenLines(emptyPromptScreen, "idle"), null);
+});
+
+test("showRemote defaults to local-only, isolates top bar counts, and [deck.keys].toggle_remote parses safely", async () => {
+  const { parseHerdrConfigToml } = await import("../src/herdr-config.ts");
+  const { formatDeckKeyLabel, matchesDeckKey, normalizeDeckKeySpec } = await import("../src/keys.ts");
+
+  const localItem: DeckAgentItem = {
+    itemKey: "w1:p1",
+    machineId: null,
+    machineLabel: null,
+    paneId: "w1:p1",
+    workspaceId: "w1",
+    tabId: "w1:t1",
+    workspaceLabel: "local-app",
+    workspaceNumber: 1,
+    tabLabel: "main",
+    primaryTitle: "local-app",
+    agentKind: "claude",
+    agentDisplayName: "Claude",
+    rawStatus: "idle",
+    effectiveStatus: "idle",
+    group: "idle",
+    sinceMs: 1000,
+    summary: "Waiting for prompt",
+    stateChangeSeq: 1,
+    revision: 1,
+    focusedInHerdr: true,
+  };
+  const remoteUrgent: DeckAgentItem = {
+    ...localItem,
+    itemKey: "m-tokyo::w1:p1",
+    machineId: "m-tokyo",
+    machineLabel: "soltokyo",
+    primaryTitle: "remote-api",
+    rawStatus: "blocked",
+    effectiveStatus: "blocked",
+    group: "needs_you",
+    focusedInHerdr: false,
+  };
+
+  const baseState = {
+    cols: 112,
+    rows: 22,
+    items: [remoteUrgent, localItem],
+    selectedItemKey: localItem.itemKey,
+    focusMode: "list" as const,
+    filterTab: "all" as const,
+    showIdle: true,
+    showHelp: false,
+    previewText: "Ready.",
+    replyDraft: "",
+    replyCursor: 0,
+    renameDraft: "",
+    renameCursor: 0,
+    toastMessage: null,
+    toastKind: "info" as const,
+    spinnerTick: 0,
+    nowMs: 5000,
+  };
+
+  // Default (showRemote omitted/false): only local item visible, remote urgent badge hidden from top bar
+  assert.deepEqual(
+    getVisibleItems(baseState).map((x) => x.itemKey),
+    ["w1:p1"],
+  );
+  const localOnlyPlain = stripAnsi(renderScreen(baseState));
+  assert.ok(localOnlyPlain.includes("[Space] 仅本机"));
+  assert.ok(localOnlyPlain.includes("1/1"));
+  assert.ok(!localOnlyPlain.includes("@soltokyo"));
+  assert.ok(!localOnlyPlain.includes("1 待审批"));
+
+  // Toggled on (showRemote: true): both items visible and top bar reflects remote urgent item
+  assert.deepEqual(
+    getVisibleItems({ ...baseState, showRemote: true }).map((x) => x.itemKey),
+    ["m-tokyo::w1:p1", "w1:p1"],
+  );
+  const withRemotePlain = stripAnsi(renderScreen({ ...baseState, showRemote: true }));
+  assert.ok(withRemotePlain.includes("[Space] +远端"));
+  assert.ok(withRemotePlain.includes("2/2"));
+  assert.ok(withRemotePlain.includes("@soltokyo"));
+  assert.ok(withRemotePlain.includes("1 待审批"));
+
+  // Config parsing & key matching
+  const cfg = parseHerdrConfigToml(`
+[deck]
+default_show_remote = true
+
+[deck.keys]
+toggle_remote = "M"
+`);
+  assert.equal(cfg.deckDefaultShowRemote, true);
+  assert.equal(cfg.deckToggleRemoteKey, "M");
+  assert.equal(formatDeckKeyLabel("space"), "Space");
+  assert.equal(formatDeckKeyLabel("M"), "M");
+  assert.equal(matchesDeckKey({ kind: "special", name: "space" }, "space"), true);
+  assert.equal(matchesDeckKey({ kind: "char", value: "M" }, "M"), true);
+  // Reserved core keys fall back to default "space"
+  assert.equal(normalizeDeckKeySpec("q"), "space");
+  assert.equal(normalizeDeckKeySpec("m"), "space");
+  assert.equal(normalizeDeckKeySpec("tab"), "tab");
 });

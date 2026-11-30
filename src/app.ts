@@ -14,7 +14,12 @@ import {
   type HerdrConfigWatcher,
   type HerdrThemeConfig,
 } from "./herdr-config.ts";
-import { parseTerminalInput, type ParsedKey } from "./keys.ts";
+import {
+  DEFAULT_TOGGLE_REMOTE_KEY,
+  matchesDeckKey,
+  parseTerminalInput,
+  type ParsedKey,
+} from "./keys.ts";
 import {
   buildMultiMachineDeckItems,
   collectSnapshotGitCwds,
@@ -130,6 +135,8 @@ export async function runTuiApp(): Promise<void> {
   let filterTab: FilterTab = "all";
   let showIdle = true;
   let showSleeping = false;
+  let showRemote = activeConfig.deckDefaultShowRemote ?? false;
+  let toggleRemoteKey = activeConfig.deckToggleRemoteKey ?? DEFAULT_TOGGLE_REMOTE_KEY;
   let showHelp = false;
   let previewText = "";
   let replyDraft = "";
@@ -172,6 +179,8 @@ export async function runTuiApp(): Promise<void> {
     filterTab,
     showIdle,
     showSleeping,
+    showRemote,
+    toggleRemoteKey,
     showHelp,
     previewText,
     replyDraft,
@@ -229,11 +238,17 @@ export async function runTuiApp(): Promise<void> {
   };
 
   const applyTheme = (nextTheme: DeckTheme, nextConfig?: HerdrThemeConfig) => {
+    let deckKeyChanged = false;
     if (nextConfig) {
       activeConfig = nextConfig;
+      const nextToggleKey = nextConfig.deckToggleRemoteKey ?? DEFAULT_TOGGLE_REMOTE_KEY;
+      if (nextToggleKey !== toggleRemoteKey) {
+        toggleRemoteKey = nextToggleKey;
+        deckKeyChanged = true;
+      }
     }
     const nextSig = getThemeSignature(nextTheme);
-    if (nextSig !== activeThemeSig) {
+    if (nextSig !== activeThemeSig || deckKeyChanged) {
       activeTheme = nextTheme;
       activeThemeSig = nextSig;
       scheduleRender(true);
@@ -1138,6 +1153,26 @@ export async function runTuiApp(): Promise<void> {
       return;
     }
 
+    if (matchesDeckKey(key, toggleRemoteKey)) {
+      clearPendingRemovalAnchor();
+      showRemote = !showRemote;
+      const vis = getCurrentVisible();
+      if (!vis.some((x) => x.itemKey === selectedItemKey)) {
+        selectedItemKey = vis[0]?.itemKey ?? null;
+        requestSelectedPreview(0);
+      }
+      if (showRemote) {
+        if (remoteSnapshots.size === 0) {
+          setToast("正在拉取其他机器 Session…", "info", 1600);
+        }
+        void refreshRemoteSnapshots(true);
+      } else {
+        setToast("已切换为仅展示本机 Session", "info", 1400);
+      }
+      scheduleRender();
+      return;
+    }
+
     if (key.kind === "special") {
       switch (key.name) {
         case "esc":
@@ -1151,9 +1186,6 @@ export async function runTuiApp(): Promise<void> {
           return;
         case "enter":
           await diveIntoSelectedAgent();
-          return;
-        case "space":
-          markSelectedReviewed();
           return;
         default:
           break;
@@ -1172,8 +1204,12 @@ export async function runTuiApp(): Promise<void> {
       if (key.key === "r") {
         await refreshSnapshot(true);
         triggerGitRefresh(true);
-        void refreshRemoteSnapshots(true);
-        setToast("已刷新全部本地及远端 Agent 状态", "info", 1400);
+        if (showRemote) {
+          void refreshRemoteSnapshots(true);
+          setToast("已刷新全部本地及远端 Agent 状态", "info", 1400);
+        } else {
+          setToast("已刷新本机 Agent 状态", "info", 1400);
+        }
         return;
       }
     }
@@ -1503,11 +1539,13 @@ export async function runTuiApp(): Promise<void> {
   process.on("SIGINT", () => void cleanupAndExit(0));
   process.on("SIGTERM", () => void cleanupAndExit(0));
 
-  // Initial load & live subscription (local renders immediately; remote machines load asynchronously)
+  // Initial load & live subscription (local renders immediately; remote machines load on demand)
   await refreshSnapshot(false);
   const initialLocalPaneIds = getLocalAgentPaneIds();
   startSubscriptions(initialLocalPaneIds);
-  void refreshRemoteSnapshots(true);
+  if (showRemote) {
+    void refreshRemoteSnapshots(true);
+  }
 
   let knownSubSet = initialLocalPaneIds.join(",");
 
@@ -1524,7 +1562,9 @@ export async function runTuiApp(): Promise<void> {
 
     const nowMs = Date.now();
     const hasActiveTimers = items.some(
-      (x) => x.group === "working" || x.group === "needs_you" || x.group === "review",
+      (x) =>
+        (showRemote || !x.machineId) &&
+        (x.group === "working" || x.group === "needs_you" || x.group === "review"),
     );
     const sel = getSelectedItem();
     const shouldPollPreview =
@@ -1552,7 +1592,7 @@ export async function runTuiApp(): Promise<void> {
     }
 
     triggerGitRefresh(false);
-    if (nowMs - lastRemoteSnapshotFetchMs >= REMOTE_SNAPSHOT_INTERVAL_MS) {
+    if (showRemote && nowMs - lastRemoteSnapshotFetchMs >= REMOTE_SNAPSHOT_INTERVAL_MS) {
       void refreshRemoteSnapshots(false);
     }
   }, 900);

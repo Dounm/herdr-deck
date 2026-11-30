@@ -12,6 +12,7 @@ import {
   wrapAnsiLine,
 } from "./ansi.ts";
 import { canCloseIdleAgent } from "./close-agent.ts";
+import { DEFAULT_TOGGLE_REMOTE_KEY, formatDeckKeyLabel } from "./keys.ts";
 import { formatDurationCompact, formatRelativeAge } from "./state.ts";
 import { DEFAULT_THEME, type DeckTheme } from "./theme.ts";
 import type { AttentionGroup, DeckAgentItem, GitRepoInfo } from "./types.ts";
@@ -28,6 +29,8 @@ export interface RenderState {
   filterTab: FilterTab;
   showIdle: boolean;
   showSleeping?: boolean;
+  showRemote?: boolean;
+  toggleRemoteKey?: string;
   showHelp: boolean;
   previewText: string;
   replyDraft: string;
@@ -61,9 +64,17 @@ function getGroupMeta(
   }
 }
 
+function getScopedItems(state: RenderState): DeckAgentItem[] {
+  if (state.showRemote) {
+    return state.items;
+  }
+  return state.items.filter((item) => !item.machineId);
+}
+
 export function getVisibleItems(state: RenderState): DeckAgentItem[] {
   const showSleeping = Boolean(state.showSleeping);
-  return state.items.filter((item) => {
+  const scopedItems = getScopedItems(state);
+  return scopedItems.filter((item) => {
     if (state.filterTab === "attention") {
       return item.group === "needs_you" || item.group === "review";
     }
@@ -74,7 +85,7 @@ export function getVisibleItems(state: RenderState): DeckAgentItem[] {
       return false;
     }
     if (!state.showIdle && item.group === "idle") {
-      const hasActive = state.items.some((x) => x.group !== "idle" && x.group !== "sleeping");
+      const hasActive = scopedItems.some((x) => x.group !== "idle" && x.group !== "sleeping");
       return !hasActive;
     }
     return true;
@@ -102,7 +113,7 @@ export function renderScreen(state: RenderState): string {
   let hardwareCursor: { row: number; col: number } | null = null;
 
   if (state.showHelp) {
-    lines.push(...renderCheatsheetBody(cols, bodyRows, theme));
+    lines.push(...renderCheatsheetBody(cols, bodyRows, theme, state.toggleRemoteKey));
   } else {
     const stacked = cols < 82;
     if (stacked) {
@@ -175,6 +186,7 @@ export function renderScreen(state: RenderState): string {
 }
 
 function renderTopBar(state: RenderState, cols: number, theme: DeckTheme): string {
+  const scopedItems = getScopedItems(state);
   const counts = {
     needs_you: 0,
     review: 0,
@@ -182,7 +194,7 @@ function renderTopBar(state: RenderState, cols: number, theme: DeckTheme): strin
     idle: 0,
     sleeping: 0,
   };
-  for (const item of state.items) {
+  for (const item of scopedItems) {
     counts[item.group] += 1;
   }
 
@@ -221,9 +233,14 @@ function renderTopBar(state: RenderState, cols: number, theme: DeckTheme): strin
         ? "仅待办"
         : "活跃";
 
+  const keyLabel = formatDeckKeyLabel(state.toggleRemoteKey ?? DEFAULT_TOGGLE_REMOTE_KEY);
+  const scopeTag = state.showRemote ? "+远端" : "仅本机";
+
   const barSep = theme.bgBar ? `${theme.bgBar} ${RESET}` : " ";
   const leftPart = `${brandLabel}${barSep}${badges.join(barSep)}`;
-  const rightPart = `${theme.bgPill}${theme.fgPill} [f] ${filterTag} ${RESET}`;
+  const rightPart =
+    `${theme.bgPill}${theme.fgPill} [${keyLabel}] ${scopeTag} ${RESET}` +
+    `${barSep}${theme.bgPill}${theme.fgPill} [f] ${filterTag} ${RESET}`;
 
   const leftW = visibleWidth(leftPart);
   const rightW = visibleWidth(rightPart);
@@ -253,7 +270,8 @@ function renderAgentListCard(
   const borderColor = isFocused ? theme.borderFocus : theme.borderDefault;
   const titleColor = isFocused ? `${BOLD}${theme.borderFocus}` : theme.fgSecondary;
   const title = `${titleColor}Agent 队列${RESET}`;
-  const countTag = `${theme.fgMuted}${visibleItems.length}/${state.items.length}${RESET}`;
+  const scopedCount = getScopedItems(state).length;
+  const countTag = `${theme.fgMuted}${visibleItems.length}/${scopedCount}${RESET}`;
 
   const innerWidth = Math.max(4, width - 2);
   const innerHeight = Math.max(1, height - 2);
@@ -288,14 +306,16 @@ function renderAgentListInner(
   theme: DeckTheme,
 ): string[] {
   const showSleeping = Boolean(state.showSleeping);
-  const sleepingCount = state.items.filter((x) => x.group === "sleeping").length;
+  const scopedItems = getScopedItems(state);
+  const sleepingCount = scopedItems.filter((x) => x.group === "sleeping").length;
+  const remoteKeyLabel = formatDeckKeyLabel(state.toggleRemoteKey ?? DEFAULT_TOGGLE_REMOTE_KEY);
 
   if (visibleItems.length === 0) {
     const emptyLines: string[] = [];
     const mid = Math.floor(height / 2) - 1;
     const hiddenIdleCount =
       state.filterTab === "all" && !state.showIdle
-        ? state.items.filter((x) => x.group === "idle").length
+        ? scopedItems.filter((x) => x.group === "idle").length
         : 0;
     for (let r = 0; r < height; r++) {
       if (r === mid) {
@@ -313,8 +333,10 @@ function renderAgentListInner(
             hiddenIdleCount > 0
               ? `  按 [z] 显示空闲或 [S] 展开 ${sleepingCount} 个休眠 Session`
               : `  按 [S] 展开 ${sleepingCount} 个休眠 Session`;
-        } else if (state.items.length > 0) {
+        } else if (scopedItems.length > 0) {
           hint = "  按 [z] 显示空闲或 [f] 切换过滤";
+        } else if (!state.showRemote) {
+          hint = `  按 [${remoteKeyLabel}] 展开其他机器，或在 Pane 启动 Agent`;
         } else {
           hint = "  在任意 Herdr Pane 启动 Claude / Codex / Agy";
         }
@@ -909,7 +931,13 @@ function renderInlineReplyCard(
   return { lines: out, cursor };
 }
 
-function renderCheatsheetBody(cols: number, height: number, theme: DeckTheme): string[] {
+function renderCheatsheetBody(
+  cols: number,
+  height: number,
+  theme: DeckTheme,
+  toggleRemoteKey?: string,
+): string[] {
+  const remoteKeyLabel = formatDeckKeyLabel(toggleRemoteKey ?? DEFAULT_TOGGLE_REMOTE_KEY);
   const modalWidth = Math.min(72, Math.max(44, cols - 6));
   const padLeft = Math.floor((cols - modalWidth) / 2);
   const padRight = Math.max(0, cols - padLeft - modalWidth);
@@ -938,11 +966,11 @@ function renderCheatsheetBody(cols: number, height: number, theme: DeckTheme): s
       rows: [
         ["R (Shift+r)", "原地重命名选中 Pane（留空回车清除名称）"],
         ["X (Shift+x)", "关闭空闲 / 休眠 Agent（发 Ctrl+D，保留 Pane）"],
-        ["m / Space", "将「待审阅」项标记为已阅并移向下一待办"],
+        ["m", "将「待审阅」项标记为已阅并移向下一待办"],
+        [remoteKeyLabel, "展开或隐藏其他机器的 Session"],
         ["f", "循环切换过滤视图（全部 / 仅待办 / 活跃）"],
         ["z", "展开或隐藏 IDLE 空闲分组"],
-        ["s", "休眠 / 唤醒当前选中项"],
-        ["S (Shift+s)", "展开或折叠 SLEEPING 休眠分组"],
+        ["s / S", "休眠 / 唤醒选中项 · 展开 SLEEPING 休眠分组"],
         ["Ctrl+r", "立即手动刷新全量快照"],
         ["?", "打开 / 关闭本快捷键速查表"],
       ],

@@ -5,6 +5,7 @@ import { existsSync, readFileSync, realpathSync, watch, type FSWatcher } from "n
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
+import { DEFAULT_TOGGLE_REMOTE_KEY, normalizeDeckKeySpec } from "./keys.ts";
 import {
   compileTheme,
   DEFAULT_THEME_ID,
@@ -38,6 +39,10 @@ export interface HerdrThemeConfig {
   readonly customLight: PartialHerdrPalette;
   /** Raw `[ui].accent` legacy field (applied only when != "cyan" and `[theme.custom].accent` is unset). */
   readonly legacyUiAccent?: string;
+  /** Normalized key spec for `[deck.keys].toggle_remote` (defaults to `"space"`). */
+  readonly deckToggleRemoteKey?: string;
+  /** `[deck].default_show_remote` (defaults to `false`). */
+  readonly deckDefaultShowRemote?: boolean;
 }
 
 export interface LoadHerdrThemeOptions {
@@ -638,6 +643,8 @@ export function parseHerdrConfigToml(content: string): HerdrThemeConfig {
   let darkName: string | undefined;
   let lightName: string | undefined;
   let legacyUiAccent: string | undefined;
+  let deckToggleRemoteKey: string | undefined;
+  let deckDefaultShowRemote: boolean | undefined;
   const custom: Record<string, ThemeColor> = {};
   const customDark: Record<string, ThemeColor> = {};
   const customLight: Record<string, ThemeColor> = {};
@@ -671,6 +678,14 @@ export function parseHerdrConfigToml(content: string): HerdrThemeConfig {
     if (joined === "ui.accent" && typeof value === "string") {
       const v = value.trim();
       legacyUiAccent = v || undefined;
+      return;
+    }
+    if ((joined === "deck.keys.toggle_remote" || joined === "deck.toggle_remote") && typeof value === "string") {
+      deckToggleRemoteKey = normalizeDeckKeySpec(value, DEFAULT_TOGGLE_REMOTE_KEY);
+      return;
+    }
+    if (joined === "deck.default_show_remote" && typeof value === "boolean") {
+      deckDefaultShowRemote = value;
       return;
     }
 
@@ -794,6 +809,8 @@ export function parseHerdrConfigToml(content: string): HerdrThemeConfig {
     customDark: customDark as PartialHerdrPalette,
     customLight: customLight as PartialHerdrPalette,
     legacyUiAccent,
+    deckToggleRemoteKey,
+    deckDefaultShowRemote,
   };
 }
 
@@ -948,15 +965,19 @@ export function watchHerdrConfig(
   const initial = readCurrent();
   let lastSignature = initial.signature;
   let lastAutoSwitch = initial.config.autoSwitch;
+  let lastDeckSig = `${initial.config.deckToggleRemoteKey ?? ""}:${initial.config.deckDefaultShowRemote ?? false}`;
 
   const triggerReload = (emitIfChanged: boolean): DeckTheme => {
     const current = readCurrent();
     refreshWatchDirs();
+    const nextDeckSig = `${current.config.deckToggleRemoteKey ?? ""}:${current.config.deckDefaultShowRemote ?? false}`;
     const changed =
       current.signature !== lastSignature ||
-      current.config.autoSwitch !== lastAutoSwitch;
+      current.config.autoSwitch !== lastAutoSwitch ||
+      nextDeckSig !== lastDeckSig;
     lastSignature = current.signature;
     lastAutoSwitch = current.config.autoSwitch;
+    lastDeckSig = nextDeckSig;
     if (emitIfChanged && changed) {
       onChange(current.theme, current.config);
     }

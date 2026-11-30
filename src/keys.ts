@@ -139,6 +139,85 @@ export function parseTerminalInput(buf: Buffer): ParsedKey[] {
   return events;
 }
 
+export const DEFAULT_TOGGLE_REMOTE_KEY = "space";
+
+const RESERVED_DECK_SINGLE_KEYS = new Set([
+  "q",
+  "j",
+  "k",
+  "g",
+  "G",
+  "r",
+  "/",
+  "R",
+  "X",
+  "m",
+  "f",
+  "z",
+  "s",
+  "S",
+  "?",
+  "y",
+  "Y",
+  "n",
+  "N",
+  "a",
+  "1",
+  "2",
+  "3",
+  "4",
+]);
+
+/**
+ * Normalize a configured `[deck.keys]` key spec into a canonical internal spec.
+ * Falls back to `DEFAULT_TOGGLE_REMOTE_KEY` (`"space"`) when empty or invalid/conflicting.
+ */
+export function normalizeDeckKeySpec(
+  raw: string | undefined | null,
+  fallback = DEFAULT_TOGGLE_REMOTE_KEY,
+): string {
+  const trimmed = raw?.trim();
+  if (!trimmed) return fallback;
+
+  const lower = trimmed.toLowerCase();
+  if (lower === "space" || lower === "tab" || lower === "shift+tab") {
+    return lower;
+  }
+
+  const chars = Array.from(trimmed);
+  if (chars.length === 1 && !/\s/.test(chars[0]!) && !RESERVED_DECK_SINGLE_KEYS.has(chars[0]!)) {
+    return chars[0]!;
+  }
+
+  return fallback;
+}
+
+/**
+ * Check whether a `ParsedKey` matches a normalized deck key spec (`"space"`, `"tab"`, `"shift+tab"`, or single char).
+ */
+export function matchesDeckKey(key: ParsedKey, spec: string): boolean {
+  if (spec === "space" || spec === "tab" || spec === "shift+tab") {
+    return key.kind === "special" && key.name === spec;
+  }
+  return key.kind === "char" && key.value === spec;
+}
+
+/**
+ * Format a normalized deck key spec for UI badges and cheatsheet display.
+ */
+export function formatDeckKeyLabel(spec: string): string {
+  switch (spec) {
+    case "space":
+      return "Space";
+    case "tab":
+      return "Tab";
+    case "shift+tab":
+      return "Shift+Tab";
+    default:
+      return spec;
+  }
+}
+
 /**
  * Convert a ParsedKey into a Herdr `agent.send_keys` / `pane.send_keys` key combo string.
  */
