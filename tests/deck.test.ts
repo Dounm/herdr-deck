@@ -1750,3 +1750,76 @@ test("reconcileTimersWithSnapshot prunes timers when agent exits while pane/shel
   assert.equal(reconcileTimersWithSnapshot(state, remotePaneKeptSnap, now, "m-tokyo"), true);
   assert.equal(state.timers[makeAgentTimerKey("w2:p_kept", "m-tokyo")], undefined);
 });
+
+test("summarizeScreenLines strips agy-powerline (lines & pills), prompt box, and banner chrome", () => {
+  const linesLayoutScreen = [
+    "  之后在 soltokyo-box 上直接执行 ssh aliyun 即可登录。",
+    "",
+    " ┃ Gemini 4 Carbon now available!",
+    " ┃ Both Carbon and Argon are now included as part of the entire Gemini entitlement.",
+    " ┃ esc to dismiss",
+    "────────────────────────────────────────────────────────────────────────",
+    "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+    "────────────────────────────────────────────────────────────────────────",
+    "🤖 Gemini 4 Hydrogen (Medium)   💾 ●●●●●●●●●● 59.5K/1.0M (5.7%)   🌿 (main)",
+    "⏳ ●●●●●●●●┃●● 72.9% rem │ 🔄 Reset: 33m   📅 ●●●●●●┃●●●● 53.7% rem │ 🔄 Reset: 3d 5h",
+  ].join("\n");
+
+  assert.equal(
+    summarizeScreenLines(linesLayoutScreen, "done"),
+    "之后在 soltokyo-box 上直接执行 ssh aliyun 即可登录。",
+  );
+  assert.equal(
+    summarizeScreenLines(linesLayoutScreen, "idle"),
+    "之后在 soltokyo-box 上直接执行 ssh aliyun 即可登录。",
+  );
+
+  const pillsLayoutScreen = [
+    "  已完成单测与打包，准备提交。",
+    "────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────",
+    " 4 Hydrogen·Medium      •••••••••••• 29.5K/1.0M (2.8%)      feat/test ",
+    " ••••••••••●• 75.0% rem │ 42m           ••••••●••••• 54.2% rem │ 3d 5h ",
+  ].join("\n");
+
+  assert.equal(
+    summarizeScreenLines(pillsLayoutScreen, "done"),
+    "已完成单测与打包，准备提交。",
+  );
+
+  // Fallback when prompt box rules are truncated/absent: powerline chrome is still filtered
+  const noPromptRulesScreen = [
+    "  已修复构建脚本并验证通过。",
+    " 4 Hydrogen·Medium      •••••••••••• 29.5K/1.0M (2.8%) ",
+    "⏳ ●●●●●●●●┃●● 72.9% rem │ 🔄 Reset: 33m",
+  ].join("\n");
+  assert.equal(
+    summarizeScreenLines(noPromptRulesScreen, "done"),
+    "已修复构建脚本并验证通过。",
+  );
+
+  // Blocked permission prompt above agy-powerline still extracts the permission question
+  const blockedWithPowerline = [
+    "╭─ Permission Required ────────────────────────╮",
+    "│ Allow Bash: pnpm --filter db migrate?        │",
+    "│ ❯ 1. Yes   2. Always allow   3. No           │",
+    "╰──────────────────────────────────────────────╯",
+    "🤖 Gemini 4 Neon (Medium)   💾 ●●●●● 10K/1.0M (1.0%)",
+    "⏳ ●●●●●●●●┃●● 70.8% rem │ 🔄 Reset: 21m",
+  ].join("\n");
+  assert.equal(
+    summarizeScreenLines(blockedWithPowerline, "blocked"),
+    "Allow Bash: pnpm --filter db migrate?",
+  );
+
+  // Fresh session with only prompt box & powerline falls back to null -> default label
+  const emptyPromptScreen = [
+    "────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────",
+    "🤖 Gemini 4 Hydrogen (Medium)",
+    "⏳ ●●●●●●●●┃●● 72.9% rem │ 🔄 Reset: 33m",
+  ].join("\n");
+  assert.equal(summarizeScreenLines(emptyPromptScreen, "idle"), null);
+});

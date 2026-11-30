@@ -161,14 +161,22 @@ function isGenericShellTitle(title: string, agent: AgentInfo): boolean {
 }
 
 export function summarizeScreenLines(rawText: string, status: AgentStatus): string | null {
-  const lines = rawText
+  const nonEmptyLines = rawText
     .split(/\r?\n/)
     .map((line) => stripAnsi(line).trim())
-    .filter((line) => line.length > 0 && !isPureBoxBorder(line));
+    .filter((line) => line.length > 0);
 
+  if (nonEmptyLines.length === 0) return null;
+
+  const scopedLines =
+    status === "blocked"
+      ? nonEmptyLines
+      : stripTrailingPromptAnchor(nonEmptyLines.slice(-32));
+
+  const lines = scopedLines.filter((line) => !isPureBoxBorder(line));
   if (lines.length === 0) return null;
 
-  const tail = lines.slice(-16);
+  const tail = lines.slice(-24);
 
   if (status === "blocked") {
     // Prefer question / permission / command lines near the bottom
@@ -176,6 +184,7 @@ export function summarizeScreenLines(rawText: string, status: AgentStatus): stri
       const candidate = cleanBoxSides(tail[i]!);
       if (!candidate) continue;
       if (isOptionNoise(candidate)) continue;
+      if (isPromptChrome(candidate)) continue;
       if (
         /\?|allow|approve|permission|confirm|run|execute|bash|command|select|choose/i.test(candidate)
       ) {
@@ -195,14 +204,72 @@ export function summarizeScreenLines(rawText: string, status: AgentStatus): stri
   return null;
 }
 
+function isPromptHorizontalRule(line: string): boolean {
+  return /^[─━═\-]{8,}$/.test(line);
+}
+
+function isPromptInputLine(line: string): boolean {
+  return /^(?:❯|>)(?:\s.*)?$/.test(line);
+}
+
+/**
+ * Strip the bottom CLI prompt box (`───` / `> ...` / `───`) and any statusline
+ * (such as `agy-powerline`) or dismissible announcement banner (`┃ ... esc to dismiss`)
+ * anchored below/immediately above it, leaving only the agent's actual output.
+ */
+function stripTrailingPromptAnchor(lines: string[]): string[] {
+  const maxFooterLines = 6;
+  const minBottomIdx = Math.max(2, lines.length - 1 - maxFooterLines);
+
+  let cutIdx = -1;
+  for (let bottomRuleIdx = lines.length - 1; bottomRuleIdx >= minBottomIdx; bottomRuleIdx--) {
+    if (!isPromptHorizontalRule(lines[bottomRuleIdx]!)) continue;
+
+    for (let offset = 2; offset <= 4; offset++) {
+      const topRuleIdx = bottomRuleIdx - offset;
+      if (topRuleIdx < 0) break;
+      if (!isPromptHorizontalRule(lines[topRuleIdx]!)) continue;
+
+      const inside = lines.slice(topRuleIdx + 1, bottomRuleIdx);
+      if (inside.length > 0 && isPromptInputLine(inside[0]!)) {
+        cutIdx = topRuleIdx;
+        break;
+      }
+    }
+    if (cutIdx !== -1) break;
+  }
+
+  if (cutIdx === -1) {
+    return lines;
+  }
+
+  let end = cutIdx;
+  // Also strip a dismissible `┃ ...` announcement banner sitting directly above the prompt box
+  let bannerStart = end;
+  while (bannerStart > 0 && /^┃(?:\s|$)/.test(lines[bannerStart - 1]!)) {
+    bannerStart -= 1;
+  }
+  if (bannerStart < end) {
+    const bannerLines = lines.slice(bannerStart, end);
+    const looksLikeDismissBanner =
+      bannerLines.some((l) => /esc to dismiss|now available/i.test(l)) ||
+      bannerLines.length <= 4;
+    if (looksLikeDismissBanner) {
+      end = bannerStart;
+    }
+  }
+
+  return lines.slice(0, end);
+}
+
 function isPureBoxBorder(line: string): boolean {
   return /^[╭╮╰╯┌┐└┘├┤┬┴┼─━═│┃▀▄█░▒▓\s·•-]+$/.test(line);
 }
 
 function cleanBoxSides(line: string): string {
   return line
-    .replace(/^[│┃╭╰┌└├❯>•*+-]+\s*/, "")
-    .replace(/\s*[│┃╮╯┐┘┤]+$/, "")
+    .replace(/^(?:[│┃╭╰┌└├❯>•*+-]+\s*)+/, "")
+    .replace(/(?:\s*[│┃╮╯┐┘┤]+)+$/, "")
     .trim();
 }
 
@@ -214,7 +281,7 @@ function isPromptChrome(line: string): boolean {
   if (line.length <= 2) return true;
   if (/^(❯|>|\$|%\s*)$/.test(line)) return true;
   if (
-    /^(tip:|esc to interrupt|esc to cancel|ctrl\+[a-z] to|shift\+tab|\? for shortcuts|context left|press shift\+tab|type your message)/i.test(
+    /^(tip:|esc to interrupt|esc to cancel|esc to dismiss|ctrl\+[a-z] to|shift\+tab|\? for shortcuts|context left|press shift\+tab|type your message|auto mode:\s*)/i.test(
       line,
     )
   ) {
@@ -222,7 +289,28 @@ function isPromptChrome(line: string): boolean {
   }
   // Agent CLI model/mode footer lines (e.g. "esc to cancel Gemini 4 Carbon · high", "Claude Opus · auto")
   if (
-    /\b(gemini|claude|codex|gpt-\d|o[134]-|sonnet|opus|haiku)\b.*\b(high|medium|low|auto|fast|default|thinking)\b/i.test(
+    /\b(gemini|claude|codex|gpt-\d|o[134]-|sonnet|opus|haiku|hydrogen|carbon|argon|neon)\b.*\b(high|medium|low|auto|fast|default|thinking)\b/i.test(
+      line,
+    )
+  ) {
+    return true;
+  }
+  // agy-powerline / statusline quota & context rows (dots/bars + %, rem, Reset, or K/M tokens)
+  if (
+    /[●○•┃|]{5,}/.test(line) &&
+    /(?:\d+(?:\.\d+)?%\s*(?:rem\b|left\b)?|\bReset:\s*\d|\b\d+(?:\.\d+)?[KM]\/\d+(?:\.\d+)?[KM]\b)/i.test(
+      line,
+    )
+  ) {
+    return true;
+  }
+  if (/\b\d+(?:\.\d+)?%\s*rem\b.*(?:\bReset:\s*|[│|])/i.test(line)) {
+    return true;
+  }
+  // Powerline pill/triangle bars (e.g. " 4 Hydrogen·Medium    ••• 29.5K/1.0M (2.8%) ")
+  if (
+    /[\uE0B0\uE0B2\uE0B4\uE0B6]/.test(line) &&
+    /(?:rem\b|Reset:|\d+(?:\.\d+)?%|\d+(?:\.\d+)?[KM]\/|\b(?:medium|high|low|auto|fast|hydrogen|carbon|argon|neon|gemini|claude|codex|opus|sonnet|haiku)\b)/i.test(
       line,
     )
   ) {
