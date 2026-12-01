@@ -64,7 +64,35 @@ function extractBalancedParenAfter(
   return null;
 }
 
+function findTrailingPromptBottomRuleIdx(lines: string[]): number {
+  const maxFooterLines = 18;
+  const minBottomIdx = Math.max(2, lines.length - 1 - maxFooterLines);
+
+  for (let bottomRuleIdx = lines.length - 1; bottomRuleIdx >= minBottomIdx; bottomRuleIdx--) {
+    if (!isHorizontalRule(lines[bottomRuleIdx]!)) continue;
+    for (let offset = 2; offset <= 6; offset++) {
+      const topRuleIdx = bottomRuleIdx - offset;
+      if (topRuleIdx < 0) break;
+      if (!isHorizontalRule(lines[topRuleIdx]!)) continue;
+      const inside = lines.slice(topRuleIdx + 1, bottomRuleIdx);
+      if (
+        inside.length > 0 &&
+        !inside.some(isHorizontalRule) &&
+        /^(?:❯|>)(?:\s.*)?$/.test(inside[0]!)
+      ) {
+        return bottomRuleIdx;
+      }
+    }
+  }
+  return -1;
+}
+
 function parseSwarmBoardView(lines: string[]): SwarmInfo | null {
+  // Full-screen Swarm Board never has the normal chat prompt box at the bottom.
+  if (findTrailingPromptBottomRuleIdx(lines) !== -1) {
+    return null;
+  }
+
   let headerIdx = -1;
   let title: string | null = null;
   let postCount: number | null = null;
@@ -80,13 +108,13 @@ function parseSwarmBoardView(lines: string[]): SwarmInfo | null {
       postCount = quotedMatch[2] ? Number(quotedMatch[2]) : null;
       break;
     }
-    const plainMatch = line.match(
-      /Swarm board\b([^·]*)(?:·\s*(\d+)\s+posts?)?/i,
+    const plainWithPostsMatch = line.match(
+      /Swarm board\b([^·]*)·\s*(\d+)\s+posts?\b/i,
     );
-    if (plainMatch) {
+    if (plainWithPostsMatch) {
       headerIdx = i;
-      title = plainMatch[1]?.trim() || null;
-      postCount = plainMatch[2] ? Number(plainMatch[2]) : null;
+      title = plainWithPostsMatch[1]?.trim() || null;
+      postCount = plainWithPostsMatch[2] ? Number(plainWithPostsMatch[2]) : null;
       break;
     }
   }
@@ -104,6 +132,7 @@ function parseSwarmBoardView(lines: string[]): SwarmInfo | null {
   let postsStartIdx = -1;
   let messageStartIdx = -1;
   let messageAuthor: string | null = null;
+  let hasBoardChrome = false;
 
   for (let i = headerIdx + 1; i < lines.length; i++) {
     const line = lines[i]!;
@@ -115,6 +144,7 @@ function parseSwarmBoardView(lines: string[]): SwarmInfo | null {
       tasksDone = Number(overviewMatch[1]);
       tasksTotal = Number(overviewMatch[2]);
       blockedCount = overviewMatch[3] ? Number(overviewMatch[3]) : 0;
+      hasBoardChrome = true;
       continue;
     }
 
@@ -125,6 +155,7 @@ function parseSwarmBoardView(lines: string[]): SwarmInfo | null {
       totalMembers = Number(rosterMatch[1]);
       rosterWaiting = rosterMatch[2] ? Number(rosterMatch[2]) : null;
       rosterStartIdx = i;
+      hasBoardChrome = true;
       continue;
     }
 
@@ -134,6 +165,7 @@ function parseSwarmBoardView(lines: string[]): SwarmInfo | null {
         postCount = Number(postsMatch[1]);
       }
       postsStartIdx = i;
+      hasBoardChrome = true;
       continue;
     }
 
@@ -141,13 +173,27 @@ function parseSwarmBoardView(lines: string[]): SwarmInfo | null {
     if (msgMatch) {
       messageStartIdx = i;
       messageAuthor = msgMatch[1] ?? null;
+      hasBoardChrome = true;
       continue;
     }
 
     const postFooterMatch = line.match(/^Post\s+\d+\/(\d+)\s*\(seq\s+#(\d+)/i);
-    if (postFooterMatch && postCount === null) {
-      postCount = Number(postFooterMatch[1]);
+    if (postFooterMatch) {
+      if (postCount === null) {
+        postCount = Number(postFooterMatch[1]);
+      }
+      hasBoardChrome = true;
+      continue;
     }
+
+    if (/tab switch pane\s*·.*esc back/i.test(line)) {
+      hasBoardChrome = true;
+    }
+  }
+
+  // Require at least one structural Swarm Board section so prose mentioning "Swarm board" never triggers.
+  if (!hasBoardChrome) {
+    return null;
   }
 
   const workingMembers: string[] = [];
@@ -236,14 +282,25 @@ function isWorkerActivityWorking(activity: string): boolean {
 }
 
 function parseSwarmChatFooterView(lines: string[]): SwarmInfo | null {
-  const searchStart = Math.max(0, lines.length - 40);
+  // In chat view, the real Swarm footer ALWAYS renders strictly below the bottom
+  // prompt input box (`─── / > ... / ───`). Restricting search to lines after that
+  // bottom rule prevents quoted Swarm text inside conversation messages from false-triggering.
+  const promptBottomRuleIdx = findTrailingPromptBottomRuleIdx(lines);
+  if (promptBottomRuleIdx === -1) {
+    return null;
+  }
+
+  const searchStart = promptBottomRuleIdx + 1;
   let swarmLineIdx = -1;
   let title: string | null = null;
   let postCount: number | null = null;
   let latestPost: string | null = null;
 
-  for (let i = lines.length - 1; i >= searchStart; i--) {
+  for (let i = searchStart; i < lines.length; i++) {
     const line = lines[i]!;
+    if (isHorizontalRule(line)) {
+      break;
+    }
     if (!/^[●•○]\s*Swarm\(/.test(line)) continue;
     const extracted = extractBalancedParenAfter(line, "Swarm");
     if (!extracted) continue;

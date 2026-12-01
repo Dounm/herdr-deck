@@ -226,6 +226,20 @@ test("parseAgySwarmFromScreen parses chat-mode Swarm footer (working, waiting, c
   ● Swarm(Example) is rendered at the bottom.
 `);
   assert.equal(prose, null);
+
+  // Conversation discussing Swarm Board or quoting a full Swarm footer ABOVE the prompt box must NOT match
+  const quotedAbovePrompt = parseAgySwarmFromScreen(`
+  已完成对 agy Swarm 模式（含 Swarm Board 全屏视图与 Esc 退出后的普通聊天底部视图）的兼容。
+  例如底部会渲染：
+  ● Swarm(Natural Query-60: live PIEAgentV2 vs bare Codex)  monitor: @codex-runner · 34 posts · alt+s board
+  ● Agent(worker: Swarm Worker (codex-runner))  Working · 2h39m41s
+
+────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────
+🤖 Gemini 4 Neon (Medium)                    💾 ●●●●●●●● 191.5K/1.0M (18.3%)
+`);
+  assert.equal(quotedAbovePrompt, null);
 });
 
 test("swarm lifecycle transitions: working -> review -> mark seen -> idle (never stuck), and historical completed starts idle", () => {

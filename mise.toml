@@ -1,3 +1,42 @@
 [tools]
 node = "26"
 pnpm = "10.20.0"
+
+[tasks.reload]
+description = "Build and reload latest herdr-deck (primary repo) into Herdr"
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Always resolve the primary git repository root so running inside a temporary
+# git-guard worktree never points Herdr's plugins.json at an ephemeral directory.
+GIT_COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+if [[ -n "$GIT_COMMON_DIR" && "$(basename "$GIT_COMMON_DIR")" == ".git" ]]; then
+  TARGET_DIR="$(dirname "$GIT_COMMON_DIR")"
+else
+  TARGET_DIR="$(pwd)"
+fi
+
+if [[ "$TARGET_DIR" != "$(pwd)" ]]; then
+  echo "ℹ Running inside worktree; reloading primary repo: $TARGET_DIR"
+  echo "  (If you have unlanded changes in this worktree, run 'gg land' first.)"
+fi
+
+cd "$TARGET_DIR"
+COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+
+echo "==> Building herdr-deck ($BRANCH @ $COMMIT) in $TARGET_DIR..."
+pnpm install --frozen-lockfile --prefer-offline
+pnpm run build
+
+echo "==> Linking plugin into Herdr..."
+herdr plugin link "$TARGET_DIR" >/dev/null
+
+echo "==> Reloading Herdr server config..."
+if herdr server reload-config >/dev/null 2>&1; then
+  echo "✓ Reloaded herdr-deck ($BRANCH @ $COMMIT) into Herdr."
+else
+  echo "✓ Built and linked herdr-deck ($BRANCH @ $COMMIT). (Herdr server not running or reload skipped.)"
+fi
+"""
