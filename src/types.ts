@@ -139,6 +139,10 @@ export interface TimerEntry {
   wokeAtMs?: number;
   lastStateChangeSeq?: number;
   lastCompletionSeq?: number;
+  swarmActive?: boolean;
+  swarmPendingReview?: boolean;
+  lastSwarmPostCount?: number;
+  seenSwarmPostCount?: number;
 }
 
 export interface PersistedDeckState {
@@ -186,6 +190,22 @@ export interface GitRepoInfo {
   guard?: GitGuardInfo | null;
 }
 
+export type SwarmViewKind = "board" | "chat";
+
+export interface SwarmInfo {
+  view: SwarmViewKind;
+  title?: string | null;
+  postCount?: number | null;
+  totalMembers?: number | null;
+  workingCount: number;
+  workingMembers: string[];
+  workingActivity?: string | null;
+  tasksDone?: number | null;
+  tasksTotal?: number | null;
+  blockedCount?: number | null;
+  latestPost?: string | null;
+}
+
 export interface DeckAgentItem {
   /** Globally unique key across local and remote machines: `paneId` for local, `${machineId}::${paneId}` for remote */
   itemKey: string;
@@ -213,6 +233,7 @@ export interface DeckAgentItem {
   sleepingSinceMs?: number | null;
   sinceMs: number;
   summary: string;
+  swarm?: SwarmInfo | null;
   completionSeq?: number | null;
   stateChangeSeq: number;
   revision: number;

@@ -1,4 +1,5 @@
 import { makeAgentTimerKey } from "./state.ts";
+import { formatSwarmSummary, isAgyAgent, parseAgySwarmFromScreen } from "./swarm.ts";
 import type {
   AgentInfo,
   AgentStatus,
@@ -10,6 +11,7 @@ import type {
   PersistedDeckState,
   SessionSnapshot,
   SleepReason,
+  SwarmInfo,
   TabInfo,
   WorkspaceInfo,
 } from "./types.ts";
@@ -64,12 +66,22 @@ export function computeEffectiveStatus(
   agent: AgentInfo,
   state: PersistedDeckState,
   machineId?: string | null,
+  swarm?: SwarmInfo | null,
 ): AgentStatus {
   const raw = agent.agent_status;
-  if (raw !== "done") {
-    return raw;
+  if (raw === "blocked") {
+    return "blocked";
+  }
+  if (swarm && swarm.workingCount > 0) {
+    return "working";
   }
   const timer = state.timers[makeAgentTimerKey(agent.pane_id, machineId)];
+  if (raw !== "done") {
+    if (raw !== "working" && swarm && timer?.swarmPendingReview === true) {
+      return "done";
+    }
+    return raw;
+  }
   if (!timer) {
     return "done";
   }
@@ -78,22 +90,45 @@ export function computeEffectiveStatus(
     typeof timer.seenCompletionSeq === "number" &&
     timer.seenCompletionSeq >= agent.completion_seq
   ) {
-    return "idle";
+    return swarm && timer.swarmPendingReview === true ? "done" : "idle";
   }
   if (
     agent.completion_seq == null &&
     typeof timer.seenRevision === "number" &&
     timer.seenRevision >= agent.revision
   ) {
-    return "idle";
+    return swarm && timer.swarmPendingReview === true ? "done" : "idle";
   }
   return "done";
+}
+
+export function extractSwarmMapFromSnippets(
+  snapshot: SessionSnapshot,
+  snippetsByKey: ReadonlyMap<string, string>,
+  machineId?: string | null,
+): Map<string, SwarmInfo | null> {
+  const panesById = new Map<string, PaneInfo>(
+    snapshot.panes.map((p) => [p.pane_id, p]),
+  );
+  const result = new Map<string, SwarmInfo | null>();
+  for (const agent of snapshot.agents) {
+    const pane = panesById.get(agent.pane_id);
+    const agentKind = agent.agent ?? pane?.agent ?? "";
+    if (!isAgyAgent(agentKind)) continue;
+    const key = makeAgentTimerKey(agent.pane_id, machineId);
+    const snippet =
+      snippetsByKey.get(key) ?? (!machineId ? snippetsByKey.get(agent.pane_id) : undefined);
+    if (!snippet) continue;
+    result.set(key, parseAgySwarmFromScreen(snippet));
+  }
+  return result;
 }
 
 export function extractAgentSummary(
   agent: AgentInfo,
   pane: PaneInfo | undefined,
   detectionSnippet?: string,
+  swarm?: SwarmInfo | null,
 ): string {
   const tokens = { ...(pane?.tokens ?? {}), ...(agent.tokens ?? {}) };
   if (tokens.summary?.trim()) {
@@ -105,6 +140,10 @@ export function extractAgentSummary(
     pane?.state_labels?.[agent.agent_status];
   if (statusLabel?.trim()) {
     return cleanSingleLine(statusLabel);
+  }
+
+  if (swarm) {
+    return formatSwarmSummary(swarm);
   }
 
   if (detectionSnippet) {
@@ -547,7 +586,10 @@ export function buildMultiMachineDeckItems(
       const pane = panesById.get(agent.pane_id);
 
       const itemKey = makeAgentTimerKey(agent.pane_id, machineId);
-      const effectiveStatus = computeEffectiveStatus(agent, state, machineId);
+      const agentKind = agent.agent ?? pane?.agent ?? "agent";
+      const snippet = snippetsByKey.get(itemKey) ?? (!machineId ? snippetsByKey.get(agent.pane_id) : undefined);
+      const swarm = isAgyAgent(agentKind) && snippet ? parseAgySwarmFromScreen(snippet) : null;
+      const effectiveStatus = computeEffectiveStatus(agent, state, machineId, swarm);
       const timer = state.timers[itemKey];
       const sinceMs =
         effectiveStatus === "working"
@@ -576,7 +618,6 @@ export function buildMultiMachineDeckItems(
         }
       }
 
-      const agentKind = agent.agent ?? pane?.agent ?? "agent";
       const agentDisplayName =
         agent.name ??
         agent.display_agent ??
@@ -596,7 +637,6 @@ export function buildMultiMachineDeckItems(
       const workspaceLabel = ws?.label ?? agent.workspace_id;
       const paneLabel = pane?.label?.trim() || null;
       const primaryTitle = resolvePrimaryTitle(agent, pane, workspaceLabel, cwd, gitInfo);
-      const snippet = snippetsByKey.get(itemKey) ?? (!machineId ? snippetsByKey.get(agent.pane_id) : undefined);
 
       items.push({
         itemKey,
@@ -621,7 +661,8 @@ export function buildMultiMachineDeckItems(
         sleepReason,
         sleepingSinceMs,
         sinceMs,
-        summary: extractAgentSummary(agent, pane, snippet),
+        summary: extractAgentSummary(agent, pane, snippet, swarm),
+        swarm,
         completionSeq: agent.completion_seq ?? null,
         stateChangeSeq: agent.state_change_seq ?? 0,
         revision: agent.revision,

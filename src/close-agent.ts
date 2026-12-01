@@ -4,7 +4,15 @@ import type { AgentInfo, AgentStatus, DeckAgentItem } from "./types.ts";
 
 export const CLOSE_AGENT_KEY = "ctrl+d";
 
-export function canCloseIdleAgent(item: Pick<DeckAgentItem, "group" | "rawStatus">): boolean {
+export function canCloseIdleAgent(
+  item: Pick<DeckAgentItem, "group" | "rawStatus"> & Partial<Pick<DeckAgentItem, "swarm">>,
+): boolean {
+  if (item.swarm && item.swarm.workingCount > 0) {
+    return false;
+  }
+  if (item.swarm?.view === "board") {
+    return false;
+  }
   return (
     (item.group === "idle" || item.group === "sleeping") &&
     item.rawStatus !== "working" &&
@@ -12,7 +20,15 @@ export function canCloseIdleAgent(item: Pick<DeckAgentItem, "group" | "rawStatus
   );
 }
 
-export function getCloseAgentBlockedMessage(item: Pick<DeckAgentItem, "group" | "rawStatus">): string {
+export function getCloseAgentBlockedMessage(
+  item: Pick<DeckAgentItem, "group" | "rawStatus"> & Partial<Pick<DeckAgentItem, "swarm">>,
+): string {
+  if (item.swarm && item.swarm.workingCount > 0) {
+    return "Swarm 中仍有 Worker 运行，不可一键关闭";
+  }
+  if (item.swarm?.view === "board") {
+    return "当前处于 Swarm Board，请先按 [Enter] 进入并按 Esc 退出 Board 后再关闭";
+  }
   if (item.group === "working" || item.rawStatus === "working") {
     return "运行中的 Agent 不可一键关闭";
   }

@@ -1,7 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { AgentInfo, AgentStatus, PersistedDeckState, SessionSnapshot, TimerEntry } from "./types.ts";
+import type {
+  AgentInfo,
+  AgentStatus,
+  PersistedDeckState,
+  SessionSnapshot,
+  SwarmInfo,
+  TimerEntry,
+} from "./types.ts";
 
 const PLUGIN_ID = "karllooki.herdr-deck";
 
@@ -91,6 +98,10 @@ export function recordAgentStatusTransition(
     seenRevision: prev?.seenRevision,
     lastStateChangeSeq: prev?.lastStateChangeSeq,
     lastCompletionSeq: prev?.lastCompletionSeq,
+    swarmActive: prev?.swarmActive,
+    swarmPendingReview: prev?.swarmPendingReview,
+    lastSwarmPostCount: prev?.lastSwarmPostCount,
+    seenSwarmPostCount: prev?.seenSwarmPostCount,
   };
   if (nextStatus === "working") {
     nextEntry.wokeAtMs = nowMs;
@@ -129,6 +140,7 @@ export function reconcileTimersWithSnapshot(
   snapshot: SessionSnapshot,
   nowMs = Date.now(),
   machineId?: string | null,
+  swarmByKey?: ReadonlyMap<string, SwarmInfo | null>,
 ): boolean {
   let dirty = false;
   const liveKeys = new Set(snapshot.agents.map((a) => makeAgentTimerKey(a.pane_id, machineId)));
@@ -144,18 +156,39 @@ export function reconcileTimersWithSnapshot(
 
   for (const agent of snapshot.agents) {
     const key = makeAgentTimerKey(agent.pane_id, machineId);
+    const swarm = swarmByKey?.get(key) ?? null;
+    const isSwarmRunning = Boolean(swarm && swarm.workingCount > 0);
+    const synthesizedStatus: AgentStatus =
+      agent.agent_status === "blocked"
+        ? "blocked"
+        : isSwarmRunning
+          ? "working"
+          : agent.agent_status;
+
     const existing = state.timers[key];
     if (!existing) {
-      const entry = recordAgentStatusTransition(state, key, agent.agent_status, nowMs);
+      const entry = recordAgentStatusTransition(state, key, synthesizedStatus, nowMs);
       if (typeof agent.state_change_seq === "number") {
         entry.lastStateChangeSeq = agent.state_change_seq;
       }
       if (typeof agent.completion_seq === "number") {
         entry.lastCompletionSeq = agent.completion_seq;
       }
+      if (swarm) {
+        entry.swarmActive = isSwarmRunning;
+        if (typeof swarm.postCount === "number") {
+          entry.lastSwarmPostCount = swarm.postCount;
+          if (!isSwarmRunning) {
+            entry.seenSwarmPostCount = swarm.postCount;
+          }
+        }
+      }
       dirty = true;
       continue;
     }
+
+    const prevSwarmActive = existing.swarmActive === true;
+    const prevSwarmPostCount = existing.lastSwarmPostCount;
 
     const completionAdvanced =
       typeof agent.completion_seq === "number" &&
@@ -168,16 +201,16 @@ export function reconcileTimersWithSnapshot(
 
     let entry = existing;
     let statusTransitioned = false;
-    if (normalizeLifecycleStatus(existing.status) !== normalizeLifecycleStatus(agent.agent_status)) {
-      entry = recordAgentStatusTransition(state, key, agent.agent_status, nowMs);
+    if (normalizeLifecycleStatus(existing.status) !== normalizeLifecycleStatus(synthesizedStatus)) {
+      entry = recordAgentStatusTransition(state, key, synthesizedStatus, nowMs);
       statusTransitioned = true;
       dirty = true;
-    } else if (existing.status !== agent.agent_status) {
-      existing.status = agent.agent_status;
+    } else if (existing.status !== synthesizedStatus) {
+      existing.status = synthesizedStatus;
       dirty = true;
     }
 
-    if (agent.agent_status === "working") {
+    if (synthesizedStatus === "working") {
       if (
         entry.sleeping !== undefined ||
         entry.sleepingSinceMs !== undefined ||
@@ -198,6 +231,70 @@ export function reconcileTimersWithSnapshot(
         entry.sinceMs = nowMs;
       }
       dirty = true;
+    }
+
+    if (swarm) {
+      if (isSwarmRunning) {
+        if (entry.swarmActive !== true) {
+          entry.swarmActive = true;
+          dirty = true;
+        }
+        if (entry.swarmPendingReview !== undefined) {
+          delete entry.swarmPendingReview;
+          dirty = true;
+        }
+        if (
+          typeof swarm.postCount === "number" &&
+          entry.lastSwarmPostCount !== swarm.postCount
+        ) {
+          entry.lastSwarmPostCount = swarm.postCount;
+          dirty = true;
+        }
+      } else {
+        const postAdvanced =
+          typeof swarm.postCount === "number" &&
+          typeof prevSwarmPostCount === "number" &&
+          swarm.postCount > prevSwarmPostCount;
+
+        if (prevSwarmActive || postAdvanced) {
+          if (entry.swarmPendingReview !== true) {
+            entry.swarmPendingReview = true;
+            dirty = true;
+          }
+          if (entry.sleeping !== undefined || entry.sleepingSinceMs !== undefined) {
+            delete entry.sleeping;
+            delete entry.sleepingSinceMs;
+            dirty = true;
+          }
+          entry.wokeAtMs = nowMs;
+          if (!statusTransitioned && entry.sinceMs < nowMs) {
+            entry.sinceMs = nowMs;
+          }
+          dirty = true;
+        } else if (
+          prevSwarmPostCount === undefined &&
+          typeof swarm.postCount === "number"
+        ) {
+          // First time seeing an already-settled swarm: establish baseline without false review alert
+          entry.lastSwarmPostCount = swarm.postCount;
+          if (entry.seenSwarmPostCount === undefined) {
+            entry.seenSwarmPostCount = swarm.postCount;
+          }
+          dirty = true;
+        }
+
+        if (entry.swarmActive !== false) {
+          entry.swarmActive = false;
+          dirty = true;
+        }
+        if (
+          typeof swarm.postCount === "number" &&
+          entry.lastSwarmPostCount !== swarm.postCount
+        ) {
+          entry.lastSwarmPostCount = swarm.postCount;
+          dirty = true;
+        }
+      }
     }
 
     if (
@@ -221,7 +318,9 @@ export function reconcileTimersWithSnapshot(
 
 export function setAgentSleepingInDeck(
   state: PersistedDeckState,
-  agent: Pick<AgentInfo, "pane_id" | "agent_status" | "completion_seq" | "state_change_seq" | "revision">,
+  agent: Pick<AgentInfo, "pane_id" | "agent_status" | "completion_seq" | "state_change_seq" | "revision"> & {
+    swarmPostCount?: number | null;
+  },
   nowMs = Date.now(),
   machineId?: string | null,
 ): TimerEntry {
@@ -237,6 +336,11 @@ export function setAgentSleepingInDeck(
       entry.seenCompletionSeq = agent.completion_seq;
     }
     entry.seenRevision = agent.revision;
+  }
+  delete entry.swarmPendingReview;
+  if (typeof agent.swarmPostCount === "number") {
+    entry.seenSwarmPostCount = agent.swarmPostCount;
+    entry.lastSwarmPostCount = agent.swarmPostCount;
   }
   if (typeof agent.state_change_seq === "number") {
     entry.lastStateChangeSeq = agent.state_change_seq;
@@ -268,7 +372,9 @@ export function wakeAgentInDeck(
 
 export function markAgentSeenInDeck(
   state: PersistedDeckState,
-  agent: Pick<AgentInfo, "pane_id" | "agent_status" | "completion_seq" | "revision">,
+  agent: Pick<AgentInfo, "pane_id" | "agent_status" | "completion_seq" | "revision"> & {
+    swarmPostCount?: number | null;
+  },
   nowMs = Date.now(),
   machineId?: string | null,
 ): void {
@@ -281,6 +387,11 @@ export function markAgentSeenInDeck(
     entry.seenCompletionSeq = agent.completion_seq;
   }
   entry.seenRevision = agent.revision;
+  delete entry.swarmPendingReview;
+  if (typeof agent.swarmPostCount === "number") {
+    entry.seenSwarmPostCount = agent.swarmPostCount;
+    entry.lastSwarmPostCount = agent.swarmPostCount;
+  }
   state.timers[key] = entry;
 }
 

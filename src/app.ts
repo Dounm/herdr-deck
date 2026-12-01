@@ -33,6 +33,7 @@ import {
 import {
   buildMultiMachineDeckItems,
   collectSnapshotGitCwds,
+  extractSwarmMapFromSnippets,
   resolveProcessInfoCwd,
   type MachineSnapshotSource,
 } from "./model.ts";
@@ -49,6 +50,7 @@ import {
   setAgentSleepingInDeck,
   wakeAgentInDeck,
 } from "./state.ts";
+import { isAgyAgent, isSwarmBoardView } from "./swarm.ts";
 import { getThemeSignature, type AppearanceMode, type DeckTheme } from "./theme.ts";
 import type {
   AgentStatus,
@@ -95,6 +97,7 @@ function readOriginFocusedPaneId(): string | null {
 const REMOTE_SNAPSHOT_INTERVAL_MS = 4500;
 const REMOTE_MACHINE_LIST_TTL_MS = 30000;
 const REMOTE_PREVIEW_POLL_INTERVAL_MS = 3600;
+const AGY_SWARM_REPROBE_INTERVAL_MS = 4500;
 const OSC11_PENDING_TIMEOUT_MS = 120;
 const REMOVAL_ANCHOR_TTL_MS = 8000;
 
@@ -128,6 +131,9 @@ export async function runTuiApp(): Promise<void> {
   const snippetsByKey = new Map<string, string>();
   const previewCache = new Map<string, string>();
   const lastFetchedRevision = new Map<string, number>();
+  const lastSnippetFetchedAt = new Map<string, number>();
+  let lastLocalAgyProbeMs = 0;
+  let localAgyProbeInFlight = false;
   const closingItemKeys = new Set<string>();
   const closeCooldownTimers = new Map<string, NodeJS.Timeout>();
   const followUpTimers = new Set<NodeJS.Timeout>();
@@ -329,6 +335,9 @@ export async function runTuiApp(): Promise<void> {
     for (const key of lastFetchedRevision.keys()) {
       if (!activeKeys.has(key)) lastFetchedRevision.delete(key);
     }
+    for (const key of lastSnippetFetchedAt.keys()) {
+      if (!activeKeys.has(key)) lastSnippetFetchedAt.delete(key);
+    }
     for (const key of autoCloseAfterShipKeys) {
       if (!activeKeys.has(key)) autoCloseAfterShipKeys.delete(key);
     }
@@ -451,6 +460,30 @@ export async function runTuiApp(): Promise<void> {
       previewCache.set(target.itemKey, readRes.text);
       snippetsByKey.set(target.itemKey, readRes.text);
       lastFetchedRevision.set(target.itemKey, readRes.revision || target.revision);
+      lastSnippetFetchedAt.set(target.itemKey, Date.now());
+
+      const targetSnap = target.machineId
+        ? remoteSnapshots.get(target.machineId) ?? null
+        : snapshot;
+      if (targetSnap && isAgyAgent(target.agentKind)) {
+        const swarmByKey = extractSwarmMapFromSnippets(
+          targetSnap,
+          snippetsByKey,
+          target.machineId ?? null,
+        );
+        persisted = loadDeckState();
+        if (
+          reconcileTimersWithSnapshot(
+            persisted,
+            targetSnap,
+            Date.now(),
+            target.machineId ?? null,
+            swarmByKey,
+          )
+        ) {
+          saveDeckState(persisted);
+        }
+      }
 
       // Strict generation & selection guard: never let a stale response overwrite a newer selection
       const currentSel = getSelectedItem();
@@ -462,7 +495,7 @@ export async function runTuiApp(): Promise<void> {
       previewText = readRes.text;
 
       rebuildItemsFromSnapshot();
-      if (previewChanged) {
+      if (previewChanged || isAgyAgent(target.agentKind)) {
         scheduleRender();
       }
     } catch {
@@ -514,15 +547,27 @@ export async function runTuiApp(): Promise<void> {
     const candidates = snap.agents.filter(
       (a) =>
         (machineId !== null || a.pane_id !== selfPaneId) &&
-        (a.agent_status === "blocked" || a.agent_status === "done" || a.agent_status === "working"),
+        (a.agent_status === "blocked" ||
+          a.agent_status === "done" ||
+          a.agent_status === "working" ||
+          isAgyAgent(a.agent)),
     );
 
-    const limit = machineId ? 6 : 12;
+    const nowMs = Date.now();
+    const limit = machineId ? 10 : 20;
     await Promise.all(
       candidates.slice(0, limit).map(async (agent) => {
         const key = makeAgentTimerKey(agent.pane_id, machineId);
         const prevRev = lastFetchedRevision.get(key);
-        if (prevRev !== undefined && prevRev === agent.revision && snippetsByKey.has(key)) {
+        const lastFetchedAt = lastSnippetFetchedAt.get(key) ?? 0;
+        const staleAgyProbe =
+          isAgyAgent(agent.agent) && nowMs - lastFetchedAt >= AGY_SWARM_REPROBE_INTERVAL_MS;
+        if (
+          prevRev !== undefined &&
+          prevRev === agent.revision &&
+          snippetsByKey.has(key) &&
+          !staleAgyProbe
+        ) {
           return;
         }
         try {
@@ -539,6 +584,7 @@ export async function runTuiApp(): Promise<void> {
               });
           snippetsByKey.set(key, res.text);
           lastFetchedRevision.set(key, res.revision || agent.revision);
+          lastSnippetFetchedAt.set(key, nowMs);
         } catch {
           // ignore
         }
@@ -589,7 +635,8 @@ export async function runTuiApp(): Promise<void> {
       const reconcileNowMs = Date.now();
       for (const { machineId, snapshot: rSnap } of fetchedSnapshots) {
         remoteSnapshots.set(machineId, rSnap);
-        if (reconcileTimersWithSnapshot(persisted, rSnap, reconcileNowMs, machineId)) {
+        const swarmByKey = extractSwarmMapFromSnippets(rSnap, snippetsByKey, machineId);
+        if (reconcileTimersWithSnapshot(persisted, rSnap, reconcileNowMs, machineId, swarmByKey)) {
           stateDirty = true;
         }
       }
@@ -652,10 +699,12 @@ export async function runTuiApp(): Promise<void> {
       }
 
       await refreshSnippetsForPriorityAgents(snap, null);
+      lastLocalAgyProbeMs = Date.now();
 
       const nowMs = Date.now();
+      const swarmByKey = extractSwarmMapFromSnippets(snap, snippetsByKey, null);
       persisted = loadDeckState();
-      const dirty = reconcileTimersWithSnapshot(persisted, snap, nowMs);
+      const dirty = reconcileTimersWithSnapshot(persisted, snap, nowMs, null, swarmByKey);
       if (dirty) {
         saveDeckState(persisted);
       }
@@ -848,6 +897,7 @@ export async function runTuiApp(): Promise<void> {
         agent_status: sel.rawStatus,
         completion_seq: sel.completionSeq,
         revision: sel.revision,
+        swarmPostCount: sel.swarm?.postCount ?? null,
       },
       Date.now(),
       null,
@@ -935,6 +985,16 @@ export async function runTuiApp(): Promise<void> {
       return;
     }
 
+    if (isSwarmBoardView(sel)) {
+      focusMode = "list";
+      setToast(
+        "当前处于 Swarm Board 视图，请先按 [Enter] 进入并按 Esc 返回对话后再回复",
+        "warn",
+        3200,
+      );
+      return;
+    }
+
     const machineTag = sel.machineLabel ? `@${sel.machineLabel} ` : "";
     try {
       if (sel.machineId) {
@@ -952,6 +1012,7 @@ export async function runTuiApp(): Promise<void> {
           agent_status: sel.rawStatus,
           completion_seq: sel.completionSeq,
           revision: sel.revision,
+          swarmPostCount: sel.swarm?.postCount ?? null,
         },
         Date.now(),
         sel.machineId,
@@ -1046,6 +1107,7 @@ export async function runTuiApp(): Promise<void> {
         agent_status: sel.rawStatus,
         completion_seq: sel.completionSeq,
         revision: sel.revision,
+        swarmPostCount: sel.swarm?.postCount ?? null,
       },
       Date.now(),
       sel.machineId,
@@ -1095,6 +1157,7 @@ export async function runTuiApp(): Promise<void> {
         completion_seq: sel.completionSeq,
         state_change_seq: sel.stateChangeSeq,
         revision: sel.revision,
+        swarmPostCount: sel.swarm?.postCount ?? null,
       },
       Date.now(),
       sel.machineId,
@@ -1277,6 +1340,11 @@ export async function runTuiApp(): Promise<void> {
     const sel = getSelectedItem();
     if (!sel || exiting) return;
 
+    if (isSwarmBoardView(sel)) {
+      setToast("当前处于 Swarm Board，请先退出 Board 返回对话后再执行提交", "warn", 2800);
+      return;
+    }
+
     const plan = classifyCheckpointCommit(sel);
     if (plan.kind === "blocked") {
       setToast(plan.reason, "warn", 2600);
@@ -1320,6 +1388,10 @@ export async function runTuiApp(): Promise<void> {
     }
 
     if (plan.kind === "agent_commit_and_land") {
+      if (isSwarmBoardView(sel)) {
+        setToast("当前处于 Swarm Board，请先退出 Board 返回对话后再执行交付", "warn", 2800);
+        return;
+      }
       autoCloseAfterShipKeys.add(sel.itemKey);
       const prompt = buildAgentCommitAndLandPrompt(sel.gitInfo?.baseBranch);
       try {
@@ -1472,13 +1544,23 @@ export async function runTuiApp(): Promise<void> {
           return;
         }
         case "r":
-        case "/":
-          if (getSelectedItem()) {
+        case "/": {
+          const sel = getSelectedItem();
+          if (sel) {
+            if (isSwarmBoardView(sel)) {
+              setToast(
+                "当前处于 Swarm Board 视图，请先按 [Enter] 进入并按 Esc 返回对话后再回复",
+                "warn",
+                3200,
+              );
+              return;
+            }
             focusMode = "reply";
             replyCursor = Array.from(replyDraft).length;
             scheduleRender();
           }
           return;
+        }
         case "R": {
           const sel = getSelectedItem();
           if (sel) {
@@ -1826,6 +1908,31 @@ export async function runTuiApp(): Promise<void> {
     }
 
     triggerGitRefresh(false);
+    if (
+      snapshot &&
+      !localAgyProbeInFlight &&
+      nowMs - lastLocalAgyProbeMs >= AGY_SWARM_REPROBE_INTERVAL_MS &&
+      snapshot.agents.some((a) => (!selfPaneId || a.pane_id !== selfPaneId) && isAgyAgent(a.agent))
+    ) {
+      localAgyProbeInFlight = true;
+      lastLocalAgyProbeMs = nowMs;
+      const snap = snapshot;
+      void refreshSnippetsForPriorityAgents(snap, null)
+        .then(() => {
+          if (exiting || snapshot !== snap) return;
+          const swarmByKey = extractSwarmMapFromSnippets(snap, snippetsByKey, null);
+          persisted = loadDeckState();
+          const dirty = reconcileTimersWithSnapshot(persisted, snap, Date.now(), null, swarmByKey);
+          if (dirty) {
+            saveDeckState(persisted);
+          }
+          rebuildItemsFromSnapshot();
+          scheduleRender();
+        })
+        .finally(() => {
+          localAgyProbeInFlight = false;
+        });
+    }
     if (showRemote && nowMs - lastRemoteSnapshotFetchMs >= REMOTE_SNAPSHOT_INTERVAL_MS) {
       void refreshRemoteSnapshots(false);
     }

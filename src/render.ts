@@ -14,6 +14,7 @@ import {
 import { canCloseIdleAgent } from "./close-agent.ts";
 import { DEFAULT_TOGGLE_REMOTE_KEY, formatDeckKeyLabel } from "./keys.ts";
 import { formatDurationCompact, formatRelativeAge } from "./state.ts";
+import { formatSwarmBadge, isSwarmBoardView } from "./swarm.ts";
 import { DEFAULT_THEME, type DeckTheme } from "./theme.ts";
 import type { AttentionGroup, DeckAgentItem, GitRepoInfo } from "./types.ts";
 
@@ -648,6 +649,10 @@ function renderAgentCardRows(
       ? theme.fgOnSelectedDivider
       : theme.borderDefault;
 
+  const displayAgentName = item.swarm
+    ? formatSwarmBadge(item.swarm, item.agentDisplayName)
+    : item.agentDisplayName;
+
   let metaRendered: string;
   if (item.machineLabel) {
     const machineColor =
@@ -655,9 +660,9 @@ function renderAgentCardRows(
         ? theme.fgUrgentTitleOverride
         : theme.accentRemote;
     const machinePrefix = `${rowBg}${machineColor}@${item.machineLabel}${RESET}`;
-    metaRendered = `${machinePrefix}${rowBg}${metaColor}·${item.agentDisplayName}${RESET}`;
+    metaRendered = `${machinePrefix}${rowBg}${metaColor}·${displayAgentName}${RESET}`;
   } else {
-    metaRendered = `${rowBg}${metaColor}${item.agentDisplayName}${RESET}`;
+    metaRendered = `${rowBg}${metaColor}${displayAgentName}${RESET}`;
   }
 
   const repoName = item.gitInfo?.repoName?.trim() || null;
@@ -753,9 +758,12 @@ function renderPreviewCard(
     const machinePart = selected.machineLabel
       ? `${theme.accentRemote}${BOLD}@${selected.machineLabel}${RESET}${theme.fgMuted} · `
       : "";
+    const selectedAgentBadge = selected.swarm
+      ? formatSwarmBadge(selected.swarm, selected.agentDisplayName)
+      : selected.agentDisplayName;
     const baseTitle =
       `${machinePart}${titleColor}${BOLD}${selected.primaryTitle}${RESET}` +
-      `${theme.fgMuted} · ${theme.fgSecondary}${selected.workspaceLabel} › ${selected.tabLabel} › ${theme.statusWorking}${selected.agentDisplayName}${RESET}`;
+      `${theme.fgMuted} · ${theme.fgSecondary}${selected.workspaceLabel} › ${selected.tabLabel} › ${theme.statusWorking}${selectedAgentBadge}${RESET}`;
 
     if (isBlocked) {
       const branchPart = gitBadge ? ` ${gitBadge}` : "";
@@ -884,6 +892,7 @@ function renderInlineReplyCard(
         : `${theme.fgSecondary}快速回复${RESET}`;
 
   const isRemote = Boolean(selected?.machineId);
+  const isBoardView = isSwarmBoardView(selected);
   const canClose = selected !== null && canCloseIdleAgent(selected);
   const rightTag = isRename
     ? `${theme.fgMuted}Enter 保存 · 留空清除 · Esc 取消${RESET}`
@@ -893,6 +902,10 @@ function renderInlineReplyCard(
         ? isRemote
           ? `${theme.fgMuted}[y/n/1-4] 审批 · [r] 回复${RESET}`
           : `${theme.fgMuted}[y/n/1-4] 审批 · [Enter] 进终端${RESET}`
+        : isBoardView
+          ? isRemote
+            ? `${theme.fgMuted}[R] 重命名 · Swarm Board 视图${RESET}`
+            : `${theme.fgMuted}[R] 重命名 · [Enter] 进入 Swarm Board${RESET}`
         : canClose
           ? pickFittingRightTag(
               isRemote
@@ -959,6 +972,10 @@ function renderInlineReplyCard(
     content = isRemote
       ? `${theme.bgUrgent}${theme.fgUrgentAccent}${BOLD} ❯ ${RESET}${theme.bgUrgent}${theme.fgOnUrgent}按 [y] 同意 · [n] 拒绝 · [1-4] 选第 N 项（远端机器不支持 Enter 跳转）${RESET}`
       : `${theme.bgUrgent}${theme.fgUrgentAccent}${BOLD} ❯ ${RESET}${theme.bgUrgent}${theme.fgOnUrgent}按 [y] 同意 · [n] 拒绝 · [1-4] 选第 N 项 · 或 [Enter] 进入终端处理${RESET}`;
+  } else if (isBoardView) {
+    content = isRemote
+      ? `${theme.fgMuted} ❯ 🐝 远端处于 Swarm Board 视图（在终端按 Esc 回到对话后可原地回复）${RESET}`
+      : `${theme.fgMuted} ❯ 🐝 当前处于 Swarm Board，按 ${theme.fgSecondary}[Enter]${theme.fgMuted} 查看详情（按 Esc 回到对话后可回复）${RESET}`;
   } else {
     const targetColor = pickNameColor(targetName, theme.namePalette, theme.fgPrimary);
     content = isRemote

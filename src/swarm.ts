@@ -1,0 +1,392 @@
+import type { DeckAgentItem, SwarmInfo } from "./types.ts";
+
+const ANSI_PATTERN =
+  // eslint-disable-next-line no-control-regex
+  /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+
+function stripAnsiLocal(text: string): string {
+  return text.replace(ANSI_PATTERN, "");
+}
+
+function cleanSingleLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function isHorizontalRule(line: string): boolean {
+  return /^[─━═\-]{8,}$/.test(line);
+}
+
+export function isAgyAgent(agentKind?: string | null): boolean {
+  const kind = (agentKind ?? "").trim().toLowerCase();
+  return kind === "agy" || kind === "antigravity";
+}
+
+export function isSwarmBoardView(
+  item: Pick<DeckAgentItem, "swarm"> | null | undefined,
+): boolean {
+  return item?.swarm?.view === "board";
+}
+
+export function isSwarmWorking(
+  swarm: SwarmInfo | null | undefined,
+): boolean {
+  return Boolean(swarm && swarm.workingCount > 0);
+}
+
+/**
+ * Extract the balanced parenthesized argument immediately following `prefix`
+ * (e.g. `Swarm(My (v2) Title)  rest` -> `{ value: "My (v2) Title", rest: "rest" }`).
+ */
+function extractBalancedParenAfter(
+  line: string,
+  prefix: string,
+): { value: string; rest: string } | null {
+  const idx = line.indexOf(prefix);
+  if (idx === -1) return null;
+  const openIdx = idx + prefix.length;
+  if (line[openIdx] !== "(") return null;
+
+  let depth = 0;
+  for (let i = openIdx; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "(") {
+      depth += 1;
+    } else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        return {
+          value: line.slice(openIdx + 1, i).trim(),
+          rest: line.slice(i + 1).trim(),
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function parseSwarmBoardView(lines: string[]): SwarmInfo | null {
+  let headerIdx = -1;
+  let title: string | null = null;
+  let postCount: number | null = null;
+
+  for (let i = 0; i < Math.min(lines.length, 25); i++) {
+    const line = lines[i]!;
+    const quotedMatch = line.match(
+      /Swarm board\s+"([^"]*)"(?:\s*·\s*(\d+)\s+posts?)?/i,
+    );
+    if (quotedMatch) {
+      headerIdx = i;
+      title = quotedMatch[1]?.trim() || null;
+      postCount = quotedMatch[2] ? Number(quotedMatch[2]) : null;
+      break;
+    }
+    const plainMatch = line.match(
+      /Swarm board\b([^·]*)(?:·\s*(\d+)\s+posts?)?/i,
+    );
+    if (plainMatch) {
+      headerIdx = i;
+      title = plainMatch[1]?.trim() || null;
+      postCount = plainMatch[2] ? Number(plainMatch[2]) : null;
+      break;
+    }
+  }
+
+  if (headerIdx === -1) {
+    return null;
+  }
+
+  let tasksDone: number | null = null;
+  let tasksTotal: number | null = null;
+  let blockedCount: number | null = null;
+  let totalMembers: number | null = null;
+  let rosterWaiting: number | null = null;
+  let rosterStartIdx = -1;
+  let postsStartIdx = -1;
+  let messageStartIdx = -1;
+  let messageAuthor: string | null = null;
+
+  for (let i = headerIdx + 1; i < lines.length; i++) {
+    const line = lines[i]!;
+
+    const overviewMatch = line.match(
+      /^Overview\s*·\s*(\d+)\s+of\s+(\d+)\s+tasks?\s+done(?:,\s*(\d+)\s+blocked)?/i,
+    );
+    if (overviewMatch) {
+      tasksDone = Number(overviewMatch[1]);
+      tasksTotal = Number(overviewMatch[2]);
+      blockedCount = overviewMatch[3] ? Number(overviewMatch[3]) : 0;
+      continue;
+    }
+
+    const rosterMatch = line.match(
+      /^Roster\s*·\s*(\d+)\s+members?(?:,\s*(\d+)\s+waiting)?/i,
+    );
+    if (rosterMatch) {
+      totalMembers = Number(rosterMatch[1]);
+      rosterWaiting = rosterMatch[2] ? Number(rosterMatch[2]) : null;
+      rosterStartIdx = i;
+      continue;
+    }
+
+    const postsMatch = line.match(/^Posts\s*·\s*(\d+)\s+total/i);
+    if (postsMatch) {
+      if (postCount === null) {
+        postCount = Number(postsMatch[1]);
+      }
+      postsStartIdx = i;
+      continue;
+    }
+
+    const msgMatch = line.match(/^Message\s*·\s*#\d+\s+([A-Za-z0-9_-]+)/i);
+    if (msgMatch) {
+      messageStartIdx = i;
+      messageAuthor = msgMatch[1] ?? null;
+      continue;
+    }
+
+    const postFooterMatch = line.match(/^Post\s+\d+\/(\d+)\s*\(seq\s+#(\d+)/i);
+    if (postFooterMatch && postCount === null) {
+      postCount = Number(postFooterMatch[1]);
+    }
+  }
+
+  const workingMembers: string[] = [];
+  let sawRosterMemberRow = false;
+  if (rosterStartIdx !== -1) {
+    for (let i = rosterStartIdx + 1; i < lines.length; i++) {
+      const line = lines[i]!;
+      if (isHorizontalRule(line) || /^Posts\s*·/i.test(line)) {
+        break;
+      }
+      const memberMatch = line.match(
+        /^(?:🐝\s*)?([A-Za-z0-9][A-Za-z0-9_-]*)\s+.+?\s+([●○◉◌])\s+(working|waiting|stopped|killed|idle|done)\b/i,
+      );
+      if (memberMatch) {
+        sawRosterMemberRow = true;
+        const name = memberMatch[1]!;
+        const state = memberMatch[3]!.toLowerCase();
+        if (state === "working") {
+          workingMembers.push(name);
+        }
+      }
+    }
+  }
+
+  let latestPost: string | null = null;
+  if (messageStartIdx !== -1) {
+    for (let i = messageStartIdx + 1; i < lines.length; i++) {
+      const line = lines[i]!;
+      if (isHorizontalRule(line) || /^Post\s+\d+\/\d+/i.test(line)) {
+        break;
+      }
+      if (line.length > 0) {
+        latestPost = messageAuthor ? `${messageAuthor}: ${line}` : line;
+        break;
+      }
+    }
+  }
+
+  if (!latestPost && postsStartIdx !== -1) {
+    let lastPostLine: string | null = null;
+    for (let i = postsStartIdx + 1; i < lines.length; i++) {
+      const line = lines[i]!;
+      if (isHorizontalRule(line) || /^Message\s*·/i.test(line)) {
+        break;
+      }
+      const postRow = line.match(
+        /^(?:>\s*)?#\d+\s+(?:[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}|\d{2}:\d{2})\s+([A-Za-z0-9_-]+)\s+(.+)$/,
+      );
+      if (postRow) {
+        lastPostLine = `${postRow[1]}: ${postRow[2]}`;
+      }
+    }
+    if (lastPostLine) {
+      latestPost = cleanSingleLine(lastPostLine);
+    }
+  }
+
+  const workingCount = sawRosterMemberRow
+    ? workingMembers.length
+    : totalMembers !== null && rosterWaiting !== null
+      ? Math.max(0, totalMembers - rosterWaiting)
+      : 0;
+
+  return {
+    view: "board",
+    title,
+    postCount,
+    totalMembers,
+    workingCount,
+    workingMembers,
+    workingActivity: null,
+    tasksDone,
+    tasksTotal,
+    blockedCount,
+    latestPost: latestPost ? cleanSingleLine(latestPost) : null,
+  };
+}
+
+const NON_WORKING_ACTIVITY_RE =
+  /^(?:waiting\b|idle\b|stopped\b|killed\b|done\b|completed\b|finished\b|paused\b|sleeping\b)/i;
+
+function isWorkerActivityWorking(activity: string): boolean {
+  const cleaned = cleanSingleLine(activity);
+  if (!cleaned) return false;
+  return !NON_WORKING_ACTIVITY_RE.test(cleaned);
+}
+
+function parseSwarmChatFooterView(lines: string[]): SwarmInfo | null {
+  const searchStart = Math.max(0, lines.length - 40);
+  let swarmLineIdx = -1;
+  let title: string | null = null;
+  let postCount: number | null = null;
+  let latestPost: string | null = null;
+
+  for (let i = lines.length - 1; i >= searchStart; i--) {
+    const line = lines[i]!;
+    if (!/^[●•○]\s*Swarm\(/.test(line)) continue;
+    const extracted = extractBalancedParenAfter(line, "Swarm");
+    if (!extracted) continue;
+
+    // Require at least one Swarm footer anchor (`posts` or `alt+s board` or `alt+x dismiss`)
+    // so ordinary prose mentioning `● Swarm(...)` isn't misclassified.
+    if (!/(?:·\s*\d+\s+posts?\b|alt\+s\s+board\b|alt\+x\s+dismiss\b)/i.test(extracted.rest)) {
+      continue;
+    }
+
+    swarmLineIdx = i;
+    title = extracted.value || null;
+
+    const postsMatch = extracted.rest.match(/·\s*(\d+)\s+posts?\b/i);
+    if (postsMatch) {
+      postCount = Number(postsMatch[1]);
+    }
+
+    const beforeMeta = extracted.rest
+      .split(/\s*·\s*(?:\d+\s+posts?\b|alt\+s\s+board\b|alt\+x\s+dismiss\b)/i)[0]
+      ?.trim();
+    if (beforeMeta) {
+      latestPost = cleanSingleLine(beforeMeta);
+    }
+    break;
+  }
+
+  if (swarmLineIdx === -1) {
+    return null;
+  }
+
+  const workingMembers: string[] = [];
+  let workingActivity: string | null = null;
+
+  for (let i = swarmLineIdx + 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (isHorizontalRule(line)) {
+      break;
+    }
+    if (!/^[●•○]\s*Agent\(/.test(line)) {
+      continue;
+    }
+    const extracted = extractBalancedParenAfter(line, "Agent");
+    if (!extracted) continue;
+
+    // Match `worker: Swarm Worker (<name>)` or `Swarm Worker (<name>)`
+    const workerMatch = extracted.value.match(/Swarm Worker\s*\(([^)]+)\)/i);
+    if (!workerMatch) continue;
+
+    const workerName = workerMatch[1]!.trim();
+    const activity = cleanSingleLine(extracted.rest);
+    if (isWorkerActivityWorking(activity)) {
+      workingMembers.push(workerName);
+      if (!workingActivity && activity) {
+        workingActivity = activity;
+      }
+    }
+  }
+
+  return {
+    view: "chat",
+    title,
+    postCount,
+    totalMembers: null,
+    workingCount: workingMembers.length,
+    workingMembers,
+    workingActivity,
+    tasksDone: null,
+    tasksTotal: null,
+    blockedCount: null,
+    latestPost,
+  };
+}
+
+/**
+ * Parse Antigravity (`agy`) Swarm status from terminal screen text.
+ * Supports both full-screen Swarm Board view and chat-mode bottom Swarm footer.
+ */
+export function parseAgySwarmFromScreen(rawText: string): SwarmInfo | null {
+  if (!rawText) return null;
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((line) => stripAnsiLocal(line).trim())
+    .filter((line) => line.length > 0);
+
+  if (lines.length === 0) return null;
+
+  return parseSwarmBoardView(lines) ?? parseSwarmChatFooterView(lines);
+}
+
+export function formatSwarmBadge(
+  swarm: SwarmInfo,
+  agentDisplayName: string,
+): string {
+  const base = agentDisplayName.toLowerCase().includes("swarm")
+    ? agentDisplayName
+    : `${agentDisplayName}·swarm`;
+
+  if (typeof swarm.totalMembers === "number" && swarm.totalMembers > 0) {
+    return `🐝 ${base} (${swarm.workingCount}/${swarm.totalMembers})`;
+  }
+  if (swarm.workingCount > 0) {
+    return `🐝 ${base} (${swarm.workingCount} active)`;
+  }
+  return `🐝 ${base}`;
+}
+
+export function formatSwarmSummary(swarm: SwarmInfo): string {
+  const parts: string[] = [];
+
+  if (typeof swarm.tasksDone === "number" && typeof swarm.tasksTotal === "number") {
+    const taskPart =
+      swarm.blockedCount && swarm.blockedCount > 0
+        ? `${swarm.tasksDone}/${swarm.tasksTotal} tasks (${swarm.blockedCount} blocked)`
+        : `${swarm.tasksDone}/${swarm.tasksTotal} tasks`;
+    parts.push(taskPart);
+  }
+
+  if (swarm.workingCount > 0) {
+    if (swarm.workingMembers.length === 1 && swarm.workingActivity) {
+      parts.push(`${swarm.workingMembers[0]}: ${swarm.workingActivity}`);
+    } else if (swarm.workingMembers.length > 0) {
+      const shown = swarm.workingMembers.slice(0, 2).join(", ");
+      const extra =
+        swarm.workingMembers.length > 2 ? ` +${swarm.workingMembers.length - 2}` : "";
+      parts.push(`${shown}${extra} working`);
+    } else {
+      parts.push(`${swarm.workingCount} working`);
+    }
+    return cleanSingleLine(parts.join(" · "));
+  }
+
+  if (typeof swarm.postCount === "number" && swarm.postCount > 0) {
+    parts.push(`${swarm.postCount} posts`);
+  }
+  if (swarm.latestPost) {
+    parts.push(swarm.latestPost);
+  } else if (swarm.title && parts.length === 0) {
+    parts.push(swarm.title);
+  }
+
+  if (parts.length === 0) {
+    return "Swarm idle";
+  }
+  return cleanSingleLine(parts.join(" · "));
+}
