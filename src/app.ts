@@ -442,20 +442,47 @@ export async function runTuiApp(): Promise<void> {
 
   const fetchPreviewForItem = async (target: DeckAgentItem, seq: number) => {
     try {
-      const readRes = target.machineId
-        ? await remoteClient.readPane(target.machineId, target.paneId, {
-            source: "recent_unwrapped",
-            format: "ansi",
-            lines: 80,
-            revision: target.revision,
-          })
-        : await client.readPane(target.paneId, {
-            source: "recent_unwrapped",
-            format: "ansi",
-            stripAnsi: false,
-            lines: 80,
-          });
+      const readVisible = async () =>
+        target.machineId
+          ? remoteClient.readPane(target.machineId, target.paneId, {
+              source: "visible",
+              format: "ansi",
+              revision: target.revision,
+            })
+          : client.readPane(target.paneId, {
+              source: "visible",
+              format: "ansi",
+              stripAnsi: false,
+            });
+
+      let readRes = isSwarmBoardView(target)
+        ? await readVisible()
+        : target.machineId
+          ? await remoteClient.readPane(target.machineId, target.paneId, {
+              source: "recent_unwrapped",
+              format: "ansi",
+              lines: 80,
+              revision: target.revision,
+            })
+          : await client.readPane(target.paneId, {
+              source: "recent_unwrapped",
+              format: "ansi",
+              stripAnsi: false,
+              lines: 80,
+            });
       if (exiting) return;
+
+      // Full-screen Swarm Board can exceed 80 rows (with blank padding above its footer),
+      // so if `recent_unwrapped` truncated the header while showing the board footer, re-read `visible`.
+      if (
+        !isSwarmBoardView(target) &&
+        isAgyAgent(target.agentKind) &&
+        /tab switch pane\s*·.*esc back/i.test(readRes.text) &&
+        !/Swarm board\b/i.test(readRes.text)
+      ) {
+        readRes = await readVisible();
+        if (exiting) return;
+      }
 
       previewCache.set(target.itemKey, readRes.text);
       snippetsByKey.set(target.itemKey, readRes.text);

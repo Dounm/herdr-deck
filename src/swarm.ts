@@ -97,7 +97,9 @@ function parseSwarmBoardView(lines: string[]): SwarmInfo | null {
   let title: string | null = null;
   let postCount: number | null = null;
 
-  for (let i = 0; i < Math.min(lines.length, 25); i++) {
+  // Search from the bottom up so any scrollback above the active Swarm Board
+  // (e.g. when reading `recent_unwrapped`) doesn't push the header past a fixed top cutoff.
+  for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
     const quotedMatch = line.match(
       /Swarm board\s+"([^"]*)"(?:\s*·\s*(\d+)\s+posts?)?/i,

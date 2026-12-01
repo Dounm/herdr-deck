@@ -398,7 +398,11 @@ test("close guards and renderScreen handle Swarm Board vs Chat views cleanly", (
   assert.equal(canCloseIdleAgent(boardSettledItems[0]!), false);
   assert.match(getCloseAgentBlockedMessage(boardSettledItems[0]!), /Swarm Board/);
 
-  // Render frame check: Swarm badge, summary, Board hint, and exact column widths
+  // Render frame check: Swarm badge, summary, Board hint, top-anchored preview (even with 45 blank padding rows), and exact column widths
+  const paddedBoardPreview = SAMPLE_BOARD_WORKING.replace(
+    "Post 26/26",
+    `${"\n".repeat(45)}Post 26/26`,
+  );
   const cols = 120;
   const rows = 28;
   const frame = renderScreen({
@@ -410,7 +414,7 @@ test("close guards and renderScreen handle Swarm Board vs Chat views cleanly", (
     filterTab: "all",
     showIdle: true,
     showHelp: false,
-    previewText: SAMPLE_BOARD_WORKING,
+    previewText: paddedBoardPreview,
     replyDraft: "",
     replyCursor: 0,
     renameDraft: "",
@@ -425,6 +429,15 @@ test("close guards and renderScreen handle Swarm Board vs Chat views cleanly", (
   assert.match(plain, /🐝 agy·swarm \(1\/6\)/);
   assert.match(plain, /当前处于 Swarm Board/);
   assert.match(plain, /WORKING \(1\)/);
+  assert.match(plain, /Overview · 2 of 4 tasks done/);
+  assert.match(plain, /Roster · 6 members/);
+
+  // Scrollback above Swarm Board header should still parse cleanly
+  const withScrollback = `${Array.from({ length: 40 }, (_, i) => `old line ${i}`).join("\n")}\n${SAMPLE_BOARD_WORKING}`;
+  const parsedWithScrollback = parseAgySwarmFromScreen(withScrollback);
+  assert.ok(parsedWithScrollback);
+  assert.equal(parsedWithScrollback.view, "board");
+  assert.equal(parsedWithScrollback.workingCount, 1);
 
   // Every rendered row matches exact column width
   const rowMatches = [...frame.matchAll(/\x1b\[(\d+);1H([^\x1b]*(?:\x1b(?!\[\d+;1H|\[\?2026l|\[K)[^\x1b]*)*)\x1b\[K/g)];

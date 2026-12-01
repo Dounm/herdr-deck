@@ -809,7 +809,37 @@ function renderPreviewCard(
     rawLines.pop();
   }
 
-  if (rawLines.length === 0) {
+  const isBoardPreview = isSwarmBoardView(selected);
+  let displayRawLines = rawLines;
+  if (isBoardPreview && rawLines.length > 0) {
+    // Trim any scrollback before the active Swarm Board header and collapse large blank gaps
+    // (Swarm Board pads 30-50 empty rows above its bottom footer bar).
+    let boardStartIdx = -1;
+    for (let i = rawLines.length - 1; i >= 0; i--) {
+      if (/Swarm board\b/i.test(rawLines[i]!.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ""))) {
+        boardStartIdx = Math.max(0, i - 2);
+        break;
+      }
+    }
+    const scoped = boardStartIdx > 0 ? rawLines.slice(boardStartIdx) : rawLines;
+    const compacted: string[] = [];
+    let prevBlank = false;
+    for (const line of scoped) {
+      const isBlank = visibleWidth(line.trim()) === 0;
+      if (isBlank) {
+        if (!prevBlank && compacted.length > 0) {
+          compacted.push("");
+        }
+        prevBlank = true;
+      } else {
+        compacted.push(line);
+        prevBlank = false;
+      }
+    }
+    displayRawLines = compacted;
+  }
+
+  if (displayRawLines.length === 0) {
     const mid = Math.floor(innerHeight / 2);
     for (let i = 0; i < innerHeight; i++) {
       const content = i === mid ? style("  (正在加载终端画面…)", theme.fgMuted) : "";
@@ -822,14 +852,15 @@ function renderPreviewCard(
   // Soft-wrap every logical line to fit the right preview card cleanly (preserving ANSI styles)
   const contentCols = Math.max(2, innerWidth - 2);
   const wrappedLines: string[] = [];
-  for (const raw of rawLines) {
+  for (const raw of displayRawLines) {
     const pieces = wrapAnsiLine(raw, contentCols);
     wrappedLines.push(...pieces);
   }
 
-  // Always show the latest bottom visual lines (press Enter to scroll full history in real terminal)
-  const startIdx = Math.max(0, wrappedLines.length - innerHeight);
-  const slice = wrappedLines.slice(startIdx);
+  // For full-screen Swarm Board, anchor at top so Overview & Roster stay visible;
+  // for normal chat panes, show the latest bottom visual lines.
+  const startIdx = isBoardPreview ? 0 : Math.max(0, wrappedLines.length - innerHeight);
+  const slice = wrappedLines.slice(startIdx, startIdx + innerHeight);
 
   for (let i = 0; i < innerHeight; i++) {
     const line = slice[i];
