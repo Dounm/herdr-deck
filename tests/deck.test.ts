@@ -38,6 +38,12 @@ import {
 } from "../src/git-guard.ts";
 import { parseTerminalInput, toHerdrKeySpec } from "../src/keys.ts";
 import {
+  extractOpenedPaneId,
+  isPopupAlreadyOpenError,
+  openInboxPopup,
+  type InboxPopupClient,
+} from "../src/popup.ts";
+import {
   buildDeckAgentItems,
   buildMultiMachineDeckItems,
   collectSnapshotGitCwds,
@@ -2187,4 +2193,112 @@ test("git-guard optional adapter classifies ship plans and renderScreen gates [L
     "agy",
   );
   assert.equal(resolved, "/Users/me/workspace/.worktrees/herdr-deck/wt--1130-172155-dd4f");
+});
+
+test("openInboxPopup recovers from stale already-open popups and tracks activePopupPaneId", async () => {
+  assert.equal(isPopupAlreadyOpenError(new HerdrRpcError("invalid_state", "a popup pane is already open")), true);
+  assert.equal(isPopupAlreadyOpenError(new Error("a popup pane is already open")), true);
+  assert.equal(isPopupAlreadyOpenError(new HerdrRpcError("not_found", "pane not found")), false);
+  assert.equal(extractOpenedPaneId({ pane: { pane_id: "p844" } }), "p844");
+  assert.equal(extractOpenedPaneId({ pane_id: "p845" }), "p845");
+  assert.equal(extractOpenedPaneId({}), null);
+
+  const tmpDir = mkdtempSync(join(tmpdir(), "herdr-deck-popup-"));
+  const stateFile = join(tmpDir, "deck-state.json");
+  try {
+    // 1. Normal open persists activePopupPaneId
+    {
+      const calls: string[] = [];
+      const client: InboxPopupClient = {
+        async openPluginPane() {
+          calls.push("open");
+          return { pane: { pane_id: "p844" } };
+        },
+        async closePluginPane(paneId) {
+          calls.push(`closePlugin:${paneId}`);
+        },
+        async closePopup() {
+          calls.push("closePopup");
+        },
+      };
+      await openInboxPopup(client, { pluginId: "karllooki.herdr-deck", stateFile });
+      assert.deepEqual(calls, ["open"]);
+      assert.equal(loadDeckState(stateFile).activePopupPaneId, "p844");
+    }
+
+    // 2. Already-open popup recovers via closePluginPane(tracked) without calling closePopup
+    {
+      const calls: string[] = [];
+      let openCount = 0;
+      const client: InboxPopupClient = {
+        async openPluginPane() {
+          calls.push("open");
+          openCount += 1;
+          if (openCount === 1) {
+            throw new HerdrRpcError("conflict", "a popup pane is already open");
+          }
+          return { pane: { pane_id: "p845" } };
+        },
+        async closePluginPane(paneId) {
+          calls.push(`closePlugin:${paneId}`);
+        },
+        async closePopup() {
+          calls.push("closePopup");
+        },
+      };
+      await openInboxPopup(client, { pluginId: "karllooki.herdr-deck", stateFile });
+      assert.deepEqual(calls, ["open", "closePlugin:p844", "open"]);
+      assert.equal(loadDeckState(stateFile).activePopupPaneId, "p845");
+    }
+
+    // 3. When closePluginPane does not free the popup slot, falls back to closePopup and retries
+    {
+      const calls: string[] = [];
+      let openCount = 0;
+      const client: InboxPopupClient = {
+        async openPluginPane() {
+          calls.push("open");
+          openCount += 1;
+          if (openCount <= 2) {
+            throw new HerdrRpcError("conflict", "a popup pane is already open");
+          }
+          return { pane: { pane_id: "p846" } };
+        },
+        async closePluginPane(paneId) {
+          calls.push(`closePlugin:${paneId}`);
+          throw new HerdrRpcError("not_found", "pane not found");
+        },
+        async closePopup() {
+          calls.push("closePopup");
+        },
+      };
+      await openInboxPopup(client, { pluginId: "karllooki.herdr-deck", stateFile });
+      assert.deepEqual(calls, ["open", "closePlugin:p845", "open", "closePopup", "open"]);
+      assert.equal(loadDeckState(stateFile).activePopupPaneId, "p846");
+    }
+
+    // 4. Unrelated errors propagate without closing any popup
+    {
+      const calls: string[] = [];
+      const client: InboxPopupClient = {
+        async openPluginPane() {
+          calls.push("open");
+          throw new HerdrRpcError("internal_error", "server unavailable");
+        },
+        async closePluginPane(paneId) {
+          calls.push(`closePlugin:${paneId}`);
+        },
+        async closePopup() {
+          calls.push("closePopup");
+        },
+      };
+      await assert.rejects(
+        () => openInboxPopup(client, { pluginId: "karllooki.herdr-deck", stateFile }),
+        /server unavailable/,
+      );
+      assert.deepEqual(calls, ["open"]);
+    }
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -1,4 +1,5 @@
 import { HerdrSocketClient } from "./socket-client.ts";
+import { openInboxPopup } from "./popup.ts";
 import {
   reconcileTimersWithSnapshot,
   recordAgentStatusTransition,
@@ -44,6 +45,9 @@ async function handleEvent(): Promise<void> {
     updateDeckState((state) => {
       if (kind === "pane_closed" || kind === "pane.closed") {
         delete state.timers[paneId];
+        if (state.activePopupPaneId === paneId) {
+          delete state.activePopupPaneId;
+        }
         return;
       }
 
@@ -70,14 +74,7 @@ async function handleEvent(): Promise<void> {
 
 async function handleActionInbox(): Promise<void> {
   const client = new HerdrSocketClient();
-  await client.openPluginPane({
-    plugin_id: PLUGIN_ID,
-    entrypoint: "inbox",
-    placement: "popup",
-    width: "92%",
-    height: "88%",
-    focus: true,
-  });
+  await openInboxPopup(client, { pluginId: PLUGIN_ID });
 }
 
 async function main(): Promise<void> {

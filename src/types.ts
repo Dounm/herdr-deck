@@ -148,6 +148,7 @@ export interface TimerEntry {
 export interface PersistedDeckState {
   version: 1;
   timers: Record<string, TimerEntry>;
+  activePopupPaneId?: string | null;
 }
 
 export type AttentionGroup = "needs_you" | "review" | "working" | "idle" | "sleeping";

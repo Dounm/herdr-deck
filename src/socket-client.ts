@@ -253,6 +253,10 @@ export class HerdrSocketClient {
     return this.request("plugin.pane.focus", { pane_id: paneId });
   }
 
+  async closePluginPane(paneId: string): Promise<void> {
+    await this.request("plugin.pane.close", { pane_id: paneId });
+  }
+
   subscribe(
     subscriptions: Array<Record<string, unknown>>,
     handlers: {

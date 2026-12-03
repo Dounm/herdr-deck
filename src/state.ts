@@ -40,10 +40,14 @@ export function loadDeckState(stateFile = resolveStateFilePath()): PersistedDeck
     if (!parsed || typeof parsed !== "object") {
       return createEmptyState();
     }
-    return {
+    const state: PersistedDeckState = {
       version: 1,
       timers: parsed.timers && typeof parsed.timers === "object" ? parsed.timers : {},
     };
+    if (typeof parsed.activePopupPaneId === "string" && parsed.activePopupPaneId.length > 0) {
+      state.activePopupPaneId = parsed.activePopupPaneId;
+    }
+    return state;
   } catch {
     return createEmptyState();
   }
