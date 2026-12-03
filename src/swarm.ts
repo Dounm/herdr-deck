@@ -64,7 +64,12 @@ function extractBalancedParenAfter(
   return null;
 }
 
-function findTrailingPromptBottomRuleIdx(lines: string[]): number {
+interface PromptBoxBounds {
+  topRuleIdx: number;
+  bottomRuleIdx: number;
+}
+
+function findTrailingPromptBox(lines: string[]): PromptBoxBounds | null {
   const maxFooterLines = 18;
   const minBottomIdx = Math.max(2, lines.length - 1 - maxFooterLines);
 
@@ -80,11 +85,15 @@ function findTrailingPromptBottomRuleIdx(lines: string[]): number {
         !inside.some(isHorizontalRule) &&
         /^(?:❯|>)(?:\s.*)?$/.test(inside[0]!)
       ) {
-        return bottomRuleIdx;
+        return { topRuleIdx, bottomRuleIdx };
       }
     }
   }
-  return -1;
+  return null;
+}
+
+function findTrailingPromptBottomRuleIdx(lines: string[]): number {
+  return findTrailingPromptBox(lines)?.bottomRuleIdx ?? -1;
 }
 
 function parseSwarmBoardView(lines: string[]): SwarmInfo | null {
@@ -391,6 +400,97 @@ export function parseAgySwarmFromScreen(rawText: string): SwarmInfo | null {
   if (lines.length === 0) return null;
 
   return parseSwarmBoardView(lines) ?? parseSwarmChatFooterView(lines);
+}
+
+const AGY_BRAILLE_SPINNER_RE = /^[\u2801-\u28FF]+\s+(\S.*)$/;
+const AGY_CHECKLIST_ROOT_RE = /^⎿\s*(?:[✓✔●○✗✕⊘–-]\s+)?\S/;
+const AGY_CHECKLIST_ITEM_RE = /^[✓✔●○✗✕⊘]\s+\S/;
+const AGY_COMPLETED_ACTION_RE =
+  /^(?:[●○]\s+(?:Thought\b|Ran\b|Explored\b|Edited\b|Wrote\b|Read\b|Searched\b|Created\b|Deleted\b|Updated\b|Checked\b|Listed\b|Running\b)|…\s+\d+\s+more\s+actions\b)/;
+
+/**
+ * Detect whether the main Antigravity (`agy`) agent has an active Braille spinner
+ * directly above the bottom chat prompt box (optionally separated by an `update_steps`
+ * checklist block).
+ *
+ * Herdr's built-in `agy` detector only scans the bottom 12 non-empty lines, so a
+ * Swarm footer (2+ lines) or a long checklist (>6 steps) can push the active spinner
+ * out of Herdr's window and falsely report `idle`. Anchoring strictly to the prompt
+ * box top border avoids both missed spins and false positives from historical prose.
+ */
+export function parseAgySpinnerFromScreen(rawText: string): string | null {
+  if (!rawText) return null;
+  const entries = rawText
+    .split(/\r?\n/)
+    .map((line) => {
+      const stripped = stripAnsiLocal(line);
+      return { raw: stripped, trimmed: stripped.trim() };
+    })
+    .filter((entry) => entry.trimmed.length > 0);
+
+  if (entries.length === 0) return null;
+
+  const trimmedLines = entries.map((e) => e.trimmed);
+  const promptBox = findTrailingPromptBox(trimmedLines);
+  if (!promptBox || promptBox.topRuleIdx <= 0) {
+    return null;
+  }
+
+  const aboveIdx = promptBox.topRuleIdx - 1;
+  const directMatch = entries[aboveIdx]!.trimmed.match(AGY_BRAILLE_SPINNER_RE);
+  if (directMatch) {
+    return cleanSingleLine(directMatch[1]!);
+  }
+
+  // Otherwise, walk upward through an indented `update_steps` checklist block
+  // anchored by `⎿` at its top, then check the spinner line immediately above it.
+  const maxLookback = 28;
+  const minIdx = Math.max(0, aboveIdx - maxLookback);
+  let checklistRootIdx = -1;
+
+  for (let i = aboveIdx; i >= minIdx; i--) {
+    const { raw, trimmed } = entries[i]!;
+    if (isHorizontalRule(trimmed) || /^(?:❯|>)(?:\s.*)?$/.test(trimmed)) {
+      break;
+    }
+    if (AGY_CHECKLIST_ROOT_RE.test(trimmed)) {
+      checklistRootIdx = i;
+      break;
+    }
+    const leadingSpaces = raw.length - raw.trimStart().length;
+    if (leadingSpaces === 0 && AGY_COMPLETED_ACTION_RE.test(trimmed)) {
+      break;
+    }
+    const isChecklistRow =
+      (leadingSpaces >= 2 && AGY_CHECKLIST_ITEM_RE.test(trimmed)) ||
+      leadingSpaces >= 4;
+    if (!isChecklistRow) {
+      break;
+    }
+  }
+
+  if (checklistRootIdx <= 0) {
+    return null;
+  }
+
+  // Allow up to 2 lines above `⎿` in case a narrow terminal wraps the spinner status line.
+  const spinnerFloor = Math.max(0, checklistRootIdx - 2);
+  for (let i = checklistRootIdx - 1; i >= spinnerFloor; i--) {
+    const { raw, trimmed } = entries[i]!;
+    if (isHorizontalRule(trimmed) || /^(?:❯|>)(?:\s.*)?$/.test(trimmed)) {
+      break;
+    }
+    const match = trimmed.match(AGY_BRAILLE_SPINNER_RE);
+    if (match) {
+      return cleanSingleLine(match[1]!);
+    }
+    const leadingSpaces = raw.length - raw.trimStart().length;
+    if (leadingSpaces === 0 && AGY_COMPLETED_ACTION_RE.test(trimmed)) {
+      break;
+    }
+  }
+
+  return null;
 }
 
 export function formatSwarmBadge(

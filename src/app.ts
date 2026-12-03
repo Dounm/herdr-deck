@@ -33,6 +33,7 @@ import {
 import {
   buildMultiMachineDeckItems,
   collectSnapshotGitCwds,
+  extractAgyWorkingKeysFromSnippets,
   extractSwarmMapFromSnippets,
   resolveProcessInfoCwd,
   type MachineSnapshotSource,
@@ -498,6 +499,11 @@ export async function runTuiApp(): Promise<void> {
           snippetsByKey,
           target.machineId ?? null,
         );
+        const screenWorkingKeys = extractAgyWorkingKeysFromSnippets(
+          targetSnap,
+          snippetsByKey,
+          target.machineId ?? null,
+        );
         persisted = loadDeckState();
         if (
           reconcileTimersWithSnapshot(
@@ -506,6 +512,7 @@ export async function runTuiApp(): Promise<void> {
             Date.now(),
             target.machineId ?? null,
             swarmByKey,
+            screenWorkingKeys,
           )
         ) {
           saveDeckState(persisted);
@@ -663,7 +670,17 @@ export async function runTuiApp(): Promise<void> {
       for (const { machineId, snapshot: rSnap } of fetchedSnapshots) {
         remoteSnapshots.set(machineId, rSnap);
         const swarmByKey = extractSwarmMapFromSnippets(rSnap, snippetsByKey, machineId);
-        if (reconcileTimersWithSnapshot(persisted, rSnap, reconcileNowMs, machineId, swarmByKey)) {
+        const screenWorkingKeys = extractAgyWorkingKeysFromSnippets(rSnap, snippetsByKey, machineId);
+        if (
+          reconcileTimersWithSnapshot(
+            persisted,
+            rSnap,
+            reconcileNowMs,
+            machineId,
+            swarmByKey,
+            screenWorkingKeys,
+          )
+        ) {
           stateDirty = true;
         }
       }
@@ -730,8 +747,16 @@ export async function runTuiApp(): Promise<void> {
 
       const nowMs = Date.now();
       const swarmByKey = extractSwarmMapFromSnippets(snap, snippetsByKey, null);
+      const screenWorkingKeys = extractAgyWorkingKeysFromSnippets(snap, snippetsByKey, null);
       persisted = loadDeckState();
-      const dirty = reconcileTimersWithSnapshot(persisted, snap, nowMs, null, swarmByKey);
+      const dirty = reconcileTimersWithSnapshot(
+        persisted,
+        snap,
+        nowMs,
+        null,
+        swarmByKey,
+        screenWorkingKeys,
+      );
       if (dirty) {
         saveDeckState(persisted);
       }
@@ -1948,8 +1973,16 @@ export async function runTuiApp(): Promise<void> {
         .then(() => {
           if (exiting || snapshot !== snap) return;
           const swarmByKey = extractSwarmMapFromSnippets(snap, snippetsByKey, null);
+          const screenWorkingKeys = extractAgyWorkingKeysFromSnippets(snap, snippetsByKey, null);
           persisted = loadDeckState();
-          const dirty = reconcileTimersWithSnapshot(persisted, snap, Date.now(), null, swarmByKey);
+          const dirty = reconcileTimersWithSnapshot(
+            persisted,
+            snap,
+            Date.now(),
+            null,
+            swarmByKey,
+            screenWorkingKeys,
+          );
           if (dirty) {
             saveDeckState(persisted);
           }

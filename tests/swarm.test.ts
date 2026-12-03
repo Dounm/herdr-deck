@@ -4,6 +4,7 @@ import { visibleWidth } from "../src/ansi.ts";
 import { canCloseIdleAgent, getCloseAgentBlockedMessage } from "../src/close-agent.ts";
 import {
   buildDeckAgentItems,
+  extractAgyWorkingKeysFromSnippets,
   extractSwarmMapFromSnippets,
   stripAnsi,
 } from "../src/model.ts";
@@ -17,6 +18,7 @@ import {
 import {
   formatSwarmBadge,
   formatSwarmSummary,
+  parseAgySpinnerFromScreen,
   parseAgySwarmFromScreen,
 } from "../src/swarm.ts";
 import type { SessionSnapshot } from "../src/types.ts";
@@ -445,4 +447,122 @@ test("close guards and renderScreen handle Swarm Board vs Chat views cleanly", (
   for (const m of rowMatches) {
     assert.equal(visibleWidth(m[2]!), cols, `Row ${m[1]} width mismatch`);
   }
+});
+
+test("parseAgySpinnerFromScreen detects active main-agent spinner pushed beyond bottom 12 lines by Swarm footer or long checklist", () => {
+  // Exact real-world layout: Done Swarm footer (2 lines) + 5-step checklist pushes spinner to line -13
+  const swarmDoneButMainWorking = `
+● Explored 1 file (u5_cases.jsonl)
+● Ran (cd /Users/karllooki/workspace/work/memory-architecture && ...) (ctrl+o to expand)
+⣻  2/5 steps · Curator generation targets user seven cases... 5s
+  ⎿  ✓ Commit current memory-architecture changes
+     ✓ Inspect u6 and pick real human user
+     ● Export u7 and curate 28 cases
+     ● Implement v1.1 write constraints and tests
+     ○ Launch long-only v1.1 validation run
+───────────────────────────────────────────────────────────────────────────────────────────
+>
+───────────────────────────────────────────────────────────────────────────────────────────
+  ● Swarm(EXP-007: Physically Isolated Co…)  Done · 162 posts · alt+s board · alt+x dismiss
+───────────────────────────────────────────────────────────────────────────────────────────
+🤖 Gemini 4 Neon (XHigh)                   💾 ●●●●●●●●●●●●●●●●●●●●●●●●● 159.5K/1.0M (15.2%)
+●●●●●●●●●●●●●●●●●●●●●●●●● 78.5% rem │ 2hr 13m  ●●●●●●●●●●●●●●●●●●●●●●●●● 83.9% rem │ 5d 20h
+`;
+  assert.equal(
+    parseAgySpinnerFromScreen(swarmDoneButMainWorking),
+    "2/5 steps · Curator generation targets user seven cases... 5s",
+  );
+
+  // Non-swarm session with an 8-step checklist (also beyond bottom 12 lines)
+  const longChecklistNoSwarm = `
+● Ran 2 commands (pnpm test)
+⣽  3/8 steps · Running verification...
+  ⎿  ✓ Step 1
+     ✓ Step 2
+     ✓ Step 3
+     ● Step 4 with a wrapped description
+       continuation line indented cleanly
+     ○ Step 5
+     ○ Step 6
+     ○ Step 7
+     ○ Step 8
+───────────────────────────────────────────────────────────────────────────────────────────
+>
+───────────────────────────────────────────────────────────────────────────────────────────
+🤖 Gemini 4 Neon (Medium)
+●●●●●●●●●●●●●●●●●●●●●●●●● 78.1% rem │ 2hr 13m
+`;
+  assert.equal(
+    parseAgySpinnerFromScreen(longChecklistNoSwarm),
+    "3/8 steps · Running verification...",
+  );
+
+  // Direct spinner without a checklist
+  const directSpinner = `
+● Ran (git status)
+⠋ Thinking... 4s
+────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────
+🤖 Gemini 4 Neon (Medium)
+`;
+  assert.equal(parseAgySpinnerFromScreen(directSpinner), "Thinking... 4s");
+
+  // Idle session whose earlier prose mentions a braille spinner must NOT trigger
+  const idleWithProseBraille = `
+Here is an example of the spinner line:
+⣻  2/5 steps · Reading file...
+And then the turn completed normally.
+───────────────────────────────────────────────────────────────────────────────────────────
+>
+───────────────────────────────────────────────────────────────────────────────────────────
+  ● Swarm(EXP-007: Physically Isolated Co…)  Done · 162 posts · alt+s board · alt+x dismiss
+───────────────────────────────────────────────────────────────────────────────────────────
+🤖 Gemini 4 Neon (XHigh)
+`;
+  assert.equal(parseAgySpinnerFromScreen(idleWithProseBraille), null);
+
+  // Full-screen Swarm Board has no chat prompt box
+  assert.equal(parseAgySpinnerFromScreen(SAMPLE_BOARD_WORKING), null);
+
+  // End-to-end: Herdr reports idle, Swarm is Done (workingCount=0), main agent spinner is active
+  const state = createEmptyState();
+  const snapIdle = makeAgySnapshot("idle", "agy");
+  const workingSnippets = new Map<string, string>([["w1:p1A", swarmDoneButMainWorking]]);
+  reconcileTimersWithSnapshot(
+    state,
+    snapIdle,
+    10_000,
+    null,
+    extractSwarmMapFromSnippets(snapIdle, workingSnippets, null),
+    extractAgyWorkingKeysFromSnippets(snapIdle, workingSnippets, null),
+  );
+  const workingItems = buildDeckAgentItems(snapIdle, state, workingSnippets, null, 10_000);
+  assert.equal(workingItems[0]!.effectiveStatus, "working");
+  assert.equal(workingItems[0]!.group, "working");
+  assert.equal(
+    workingItems[0]!.summary,
+    "2/5 steps · Curator generation targets user seven cases... 5s",
+  );
+  assert.equal(canCloseIdleAgent(workingItems[0]!), false);
+
+  // Blocked still wins over spinner
+  const snapBlocked = makeAgySnapshot("blocked", "agy");
+  const blockedItems = buildDeckAgentItems(snapBlocked, state, workingSnippets, null, 11_000);
+  assert.equal(blockedItems[0]!.effectiveStatus, "blocked");
+  assert.equal(blockedItems[0]!.group, "needs_you");
+
+  // Once spinner disappears, settles cleanly back to idle without getting stuck in working
+  const idleSnippets = new Map<string, string>([["w1:p1A", idleWithProseBraille]]);
+  reconcileTimersWithSnapshot(
+    state,
+    snapIdle,
+    20_000,
+    null,
+    extractSwarmMapFromSnippets(snapIdle, idleSnippets, null),
+    extractAgyWorkingKeysFromSnippets(snapIdle, idleSnippets, null),
+  );
+  const settledItems = buildDeckAgentItems(snapIdle, state, idleSnippets, null, 20_000);
+  assert.equal(settledItems[0]!.effectiveStatus, "idle");
+  assert.equal(settledItems[0]!.group, "idle");
 });

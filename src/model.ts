@@ -1,5 +1,10 @@
 import { makeAgentTimerKey } from "./state.ts";
-import { formatSwarmSummary, isAgyAgent, parseAgySwarmFromScreen } from "./swarm.ts";
+import {
+  formatSwarmSummary,
+  isAgyAgent,
+  parseAgySpinnerFromScreen,
+  parseAgySwarmFromScreen,
+} from "./swarm.ts";
 import type {
   AgentInfo,
   AgentStatus,
@@ -67,12 +72,13 @@ export function computeEffectiveStatus(
   state: PersistedDeckState,
   machineId?: string | null,
   swarm?: SwarmInfo | null,
+  spinnerWorking?: boolean,
 ): AgentStatus {
   const raw = agent.agent_status;
   if (raw === "blocked") {
     return "blocked";
   }
-  if (swarm && swarm.workingCount > 0) {
+  if ((swarm && swarm.workingCount > 0) || spinnerWorking) {
     return "working";
   }
   const timer = state.timers[makeAgentTimerKey(agent.pane_id, machineId)];
@@ -124,11 +130,36 @@ export function extractSwarmMapFromSnippets(
   return result;
 }
 
+export function extractAgyWorkingKeysFromSnippets(
+  snapshot: SessionSnapshot,
+  snippetsByKey: ReadonlyMap<string, string>,
+  machineId?: string | null,
+): Set<string> {
+  const panesById = new Map<string, PaneInfo>(
+    snapshot.panes.map((p) => [p.pane_id, p]),
+  );
+  const result = new Set<string>();
+  for (const agent of snapshot.agents) {
+    const pane = panesById.get(agent.pane_id);
+    const agentKind = agent.agent ?? pane?.agent ?? "";
+    if (!isAgyAgent(agentKind)) continue;
+    const key = makeAgentTimerKey(agent.pane_id, machineId);
+    const snippet =
+      snippetsByKey.get(key) ?? (!machineId ? snippetsByKey.get(agent.pane_id) : undefined);
+    if (!snippet) continue;
+    if (parseAgySpinnerFromScreen(snippet)) {
+      result.add(key);
+    }
+  }
+  return result;
+}
+
 export function extractAgentSummary(
   agent: AgentInfo,
   pane: PaneInfo | undefined,
   detectionSnippet?: string,
   swarm?: SwarmInfo | null,
+  spinnerActivity?: string | null,
 ): string {
   const tokens = { ...(pane?.tokens ?? {}), ...(agent.tokens ?? {}) };
   if (tokens.summary?.trim()) {
@@ -140,6 +171,14 @@ export function extractAgentSummary(
     pane?.state_labels?.[agent.agent_status];
   if (statusLabel?.trim()) {
     return cleanSingleLine(statusLabel);
+  }
+
+  if (swarm && swarm.workingCount > 0) {
+    return formatSwarmSummary(swarm);
+  }
+
+  if (spinnerActivity?.trim()) {
+    return cleanSingleLine(spinnerActivity);
   }
 
   if (swarm) {
@@ -589,7 +628,15 @@ export function buildMultiMachineDeckItems(
       const agentKind = agent.agent ?? pane?.agent ?? "agent";
       const snippet = snippetsByKey.get(itemKey) ?? (!machineId ? snippetsByKey.get(agent.pane_id) : undefined);
       const swarm = isAgyAgent(agentKind) && snippet ? parseAgySwarmFromScreen(snippet) : null;
-      const effectiveStatus = computeEffectiveStatus(agent, state, machineId, swarm);
+      const spinnerActivity =
+        isAgyAgent(agentKind) && snippet ? parseAgySpinnerFromScreen(snippet) : null;
+      const effectiveStatus = computeEffectiveStatus(
+        agent,
+        state,
+        machineId,
+        swarm,
+        Boolean(spinnerActivity),
+      );
       const timer = state.timers[itemKey];
       const sinceMs =
         effectiveStatus === "working"
@@ -661,7 +708,7 @@ export function buildMultiMachineDeckItems(
         sleepReason,
         sleepingSinceMs,
         sinceMs,
-        summary: extractAgentSummary(agent, pane, snippet, swarm),
+        summary: extractAgentSummary(agent, pane, snippet, swarm, spinnerActivity),
         swarm,
         completionSeq: agent.completion_seq ?? null,
         stateChangeSeq: agent.state_change_seq ?? 0,

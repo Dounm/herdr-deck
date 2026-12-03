@@ -145,6 +145,7 @@ export function reconcileTimersWithSnapshot(
   nowMs = Date.now(),
   machineId?: string | null,
   swarmByKey?: ReadonlyMap<string, SwarmInfo | null>,
+  screenWorkingKeys?: ReadonlySet<string>,
 ): boolean {
   let dirty = false;
   const liveKeys = new Set(snapshot.agents.map((a) => makeAgentTimerKey(a.pane_id, machineId)));
@@ -162,10 +163,11 @@ export function reconcileTimersWithSnapshot(
     const key = makeAgentTimerKey(agent.pane_id, machineId);
     const swarm = swarmByKey?.get(key) ?? null;
     const isSwarmRunning = Boolean(swarm && swarm.workingCount > 0);
+    const isScreenWorking = Boolean(screenWorkingKeys?.has(key));
     const synthesizedStatus: AgentStatus =
       agent.agent_status === "blocked"
         ? "blocked"
-        : isSwarmRunning
+        : isSwarmRunning || isScreenWorking
           ? "working"
           : agent.agent_status;
 
